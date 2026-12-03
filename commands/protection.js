@@ -15,19 +15,51 @@ const VIDEO = path.join(DATA, 'saved_video.mp4');
 const PUNISHMENT = path.join(DATA, 'custom_message.txt');
 const WARNINGS_FILE = path.join(DATA, 'warnings.json');
 const PROT_FILE = path.join(DATA, 'protection.json');
+const VIP_FILE = path.join(DATA, 'vip_list.json');
+const CAN_FILE = path.join(DATA, 'can_list.json');
 
 fs.mkdirSync(DATA, { recursive: true });
 if (!fs.existsSync(WARNINGS_FILE)) fs.writeFileSync(WARNINGS_FILE, '{}', 'utf8');
+if (!fs.existsSync(VIP_FILE)) fs.writeFileSync(VIP_FILE, '[]', 'utf8');
+if (!fs.existsSync(CAN_FILE)) fs.writeFileSync(CAN_FILE, '[]', 'utf8');
 
-// كاش في الذاكرة لتجنب البطء الناتج عن قراءة الملفات وطلب بيانات المجموعة كل مرة
-const groupCache = new Map(); // jid -> { data, time }
-const CACHE_TTL = 5 * 60 * 1000; // 5 دقائق
+// كاش سريع في الذاكرة
+const groupCache = new Map();
+const CACHE_TTL = 5 * 60 * 1000;
 let cachedProtection = null;
 let cachedWarnings = null;
+let cachedVip = null;
+let cachedCan = null;
 let cachedVideoBuffer = fs.existsSync(VIDEO) ? fs.readFileSync(VIDEO) : null;
 let cachedPunishmentText = fs.existsSync(PUNISHMENT) ? fs.readFileSync(PUNISHMENT, 'utf8').trim() : null;
 
-const decorated = (text) => `${ZAKH}\n${BOT_NAME}\n\n${text}\n\n${ZAKH}`;
+// زخرفة بالخط الشفاف (الاقتباس)
+const decorated = (text) => {
+    const full = `${ZAKH}\n${BOT_NAME}\n\n${text}\n\n${ZAKH}`;
+    return full.split('\n').map(line => `> ${line}`).join('\n');
+};
+
+function getVipList() {
+    if (!cachedVip) {
+        try { cachedVip = JSON.parse(fs.readFileSync(VIP_FILE, 'utf8')); } catch { cachedVip = []; }
+    }
+    return cachedVip;
+}
+function saveVipList(list) {
+    cachedVip = list;
+    fs.promises.writeFile(VIP_FILE, JSON.stringify(list, null, 2), 'utf8').catch(() => {});
+}
+
+function getCanList() {
+    if (!cachedCan) {
+        try { cachedCan = JSON.parse(fs.readFileSync(CAN_FILE, 'utf8')); } catch { cachedCan = []; }
+    }
+    return cachedCan;
+}
+function saveCanList(list) {
+    cachedCan = list;
+    fs.promises.writeFile(CAN_FILE, JSON.stringify(list, null, 2), 'utf8').catch(() => {});
+}
 
 function getWarnings() {
     if (!cachedWarnings) {
@@ -35,7 +67,6 @@ function getWarnings() {
     }
     return cachedWarnings;
 }
-
 function saveWarnings(w) {
     cachedWarnings = w;
     fs.promises.writeFile(WARNINGS_FILE, JSON.stringify(w, null, 2), 'utf8').catch(() => {});
@@ -49,15 +80,69 @@ function getFastProtection() {
     return cachedProtection;
 }
 
-async function getFastGroupMetadata(sock, jid) {
+async function getFastGroupMetadata(sock, jid, forceRefresh = false) {
     const cached = groupCache.get(jid);
-    if (cached && (Date.now() - cached.time < CACHE_TTL)) return cached.data;
+    if (!forceRefresh && cached && (Date.now() - cached.time < CACHE_TTL)) return cached.data;
     const data = await sock.groupMetadata(jid);
     groupCache.set(jid, { data, time: Date.now() });
     return data;
 }
 
 const contentOf = (msg) => normalizeMessageContent(msg.message) || msg.message || {};
+
+function extractTargetNumber(msg, remoteJid, args) {
+    const c = contentOf(msg);
+    const ctx = c.extendedTextMessage?.contextInfo;
+    // 1) منشن
+    if (ctx?.mentionedJid?.length) {
+        return ctx.mentionedJid[0].split('@')[0].split(':')[0];
+    }
+    // 2) رد على رسالة
+    if (ctx?.participant) {
+        return ctx.participant.split('@')[0].split(':')[0];
+    }
+    // 3) في المحادثة الخاصة
+    if (!remoteJid.endsWith('@g.us')) {
+        return remoteJid.split('@')[0].split(':')[0];
+    }
+    // 4) رقم مكتوب مع الأمر
+    if (args[0]) {
+        const num = args[0].replace(/\D/g, '');
+        if (num.length >= 8) return num;
+    }
+    return null;
+}
+
+async function sendWithBotProfile(sock, jid, msg, text, mentions = [], ownerNum = '') {
+    const botJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : (ownerNum ? `${ownerNum}@s.whatsapp.net` : null);
+    let ppUrl = null;
+    if (botJid) {
+        try { ppUrl = await sock.profilePictureUrl(botJid, 'image'); } catch {}
+    }
+
+    if (ppUrl) {
+        try {
+            return await sock.sendMessage(jid, {
+                image: { url: ppUrl },
+                caption: text,
+                mentions
+            }, { quoted: msg });
+        } catch {}
+    }
+
+    const zarfPath = path.join(__dirname, '../zarf.jpg');
+    if (fs.existsSync(zarfPath)) {
+        try {
+            return await sock.sendMessage(jid, {
+                image: fs.readFileSync(zarfPath),
+                caption: text,
+                mentions
+            }, { quoted: msg });
+        } catch {}
+    }
+
+    return sock.sendMessage(jid, { text, mentions }, { quoted: msg });
+}
 
 function extractAllText(c) {
     if (!c || c.stickerMessage) return '';
@@ -98,12 +183,16 @@ async function showProtection(sock, jid, msg, getProtection) {
             sections: [{
                 title: 'Protection & Access Controls',
                 rows: [
-                    { header: 'Enable', title: '🟢 Enable Full Protection', description: 'Anti-Link (3 warns) & Anti-Contact (.on)', id: '.on' },
+                    { header: 'Enable', title: '🟢 Enable Full Protection', description: 'Anti-Link, Anti-Contact & Anti-Admin (.on)', id: '.on' },
                     { header: 'Disable', title: '🔴 Disable Full Protection', description: 'Turn off all protection (.off)', id: '.off' },
                     { header: 'Video', title: '🎬 Save Circle Video', description: 'Reply to a video with .ved', id: '.ved' },
                     { header: 'Message', title: '📝 Set Punishment Text', description: 'Use .mes followed by text', id: '.mes' },
                     { header: 'Access', title: '👥 Admins Mode (ALL)', description: 'Allow group admins to manage (.all)', id: '.all' },
-                    { header: 'Access', title: '👑 Owner Mode (SELF)', description: 'Restrict control to owner only (.self)', id: '.self' }
+                    { header: 'Access', title: '👑 Owner Mode (SELF)', description: 'Restrict control to owner only (.self)', id: '.self' },
+                    { header: 'VIP', title: '⭐ Add VIP User (.add)', description: 'Mention/Reply/DM to grant full bot access', id: '.add' },
+                    { header: 'VIP', title: '📋 Show VIP List (.see)', description: 'View numbered VIP list with profile', id: '.see' },
+                    { header: 'Admin Trust', title: '🛡️ Trust Admin Manager (.can)', description: 'Allow user to promote/demote admins', id: '.can' },
+                    { header: 'Admin Trust', title: '📋 Show Trusted List (.see2)', description: 'View numbered trusted managers with profile', id: '.see2' }
                 ]
             }]
         })
@@ -113,7 +202,8 @@ async function showProtection(sock, jid, msg, getProtection) {
         text: decorated(
             `_『 🛡️ VENAR PROTECTION SYSTEM 』_\n\n` +
             `🔗 _Anti-Link:_ *${linkState}*\n` +
-            `👤 _Anti-Contact:_ *${contactState}*\n\n` +
+            `👤 _Anti-Contact:_ *${contactState}*\n` +
+            `🛡️ _Anti-Promote/Demote:_ *${linkState}*\n\n` +
             `_Select an option from the panel below._`
         ),
         footer: BOT_NAME,
@@ -133,15 +223,83 @@ function sendPunishment(sock, jid, mentionJid, customText) {
 
 module.exports = async (
     sock, msg, command, args, remoteJid, senderJid, isOwner,
-    formatMsg, getAccess, saveAccess, getProtection, saveProtection, isAdmin = false
+    formatMsg, getAccess, saveAccess, getProtection, saveProtection, isAdmin = false, isVip = false, ownerNum = ''
 ) => {
     const jid = remoteJid;
     const access = getAccess();
-    const allowed = isOwner || (access.mode === 'all' && isAdmin);
+    const allowed = isOwner || isVip || (access.mode === 'all' && isAdmin);
     if (!allowed) return;
 
     if (['sections', 'اقسام', 'أقسام', 'sec_protection', 'حماية', 'الحماية'].includes(command)) {
         return showProtection(sock, jid, msg, getProtection);
+    }
+
+    // إضافة شخص للقائمة المميزة (.add)
+    if (command === 'add') {
+        if (!isOwner) return;
+        const target = extractTargetNumber(msg, jid, args);
+        if (!target) {
+            return sock.sendMessage(jid, { text: decorated('_⚠️ منشن الشخص أو رد على رسالته أو اكتب .add في الخاص لإضافته للقائمة المميزة._') }, { quoted: msg });
+        }
+        const list = getVipList();
+        if (!list.includes(target)) {
+            list.push(target);
+            saveVipList(list);
+        }
+        const index = list.indexOf(target) + 1;
+        return sock.sendMessage(jid, {
+            text: decorated(`_⭐ تم إضافة @${target} إلى القائمة المميزة بنجاح._\n_🔢 رقمه في القائمة:_ *${index}*`),
+            mentions: [`${target}@s.whatsapp.net`]
+        }, { quoted: msg });
+    }
+
+    // عرض القائمة المميزة مع بروفايل صاحب البوت (.see)
+    if (command === 'see') {
+        const list = getVipList();
+        if (list.length === 0) {
+            return sendWithBotProfile(sock, jid, msg, decorated('_📋 القائمة المميزة فارغة حالياً._'), [], ownerNum);
+        }
+        const lines = list.map((num, i) => `*${i + 1}.* @${num}`).join('\n');
+        const mentions = list.map(num => `${num}@s.whatsapp.net`);
+        return sendWithBotProfile(
+            sock, jid, msg,
+            decorated(`_⭐ قائمة الأشخاص المميزين (${list.length})_\n\n${lines}`),
+            mentions, ownerNum
+        );
+    }
+
+    // إضافة شخص لقائمة صلاحية رفع وسحب الإشراف (.can)
+    if (command === 'can') {
+        if (!isOwner) return;
+        const target = extractTargetNumber(msg, jid, args);
+        if (!target) {
+            return sock.sendMessage(jid, { text: decorated('_⚠️ منشن الشخص أو رد على رسالته أو اكتب .can في الخاص لمنحه صلاحية رفع وسحب الإشراف._') }, { quoted: msg });
+        }
+        const list = getCanList();
+        if (!list.includes(target)) {
+            list.push(target);
+            saveCanList(list);
+        }
+        const index = list.indexOf(target) + 1;
+        return sock.sendMessage(jid, {
+            text: decorated(`_🛡️ تم منح @${target} صلاحية رفع وسحب الإشراف بنجاح._\n_🔢 رقمه في القائمة:_ *${index}*`),
+            mentions: [`${target}@s.whatsapp.net`]
+        }, { quoted: msg });
+    }
+
+    // عرض قائمة المصرح لهم برفع وسحب الإشراف مع بروفايل صاحب البوت (.see2)
+    if (command === 'see2') {
+        const list = getCanList();
+        if (list.length === 0) {
+            return sendWithBotProfile(sock, jid, msg, decorated('_📋 قائمة المصرح لهم برفع وسحب الإشراف فارغة حالياً._'), [], ownerNum);
+        }
+        const lines = list.map((num, i) => `*${i + 1}.* @${num}`).join('\n');
+        const mentions = list.map(num => `${num}@s.whatsapp.net`);
+        return sendWithBotProfile(
+            sock, jid, msg,
+            decorated(`_🛡️ قائمة المصرح لهم برفع وسحب الإشراف (${list.length})_\n\n${lines}`),
+            mentions, ownerNum
+        );
     }
 
     if (command === 'on' || command === 'off') {
@@ -153,7 +311,7 @@ module.exports = async (
         cachedProtection = p;
         return sock.sendMessage(jid, {
             text: decorated(enabled
-                ? '_🟢 Protection enabled: Anti-Link (3 warnings) & Anti-Contact (instant lock & kick)._'
+                ? '_🟢 Protection enabled: Anti-Link (3 warnings), Anti-Contact & Anti-Promote/Demote._'
                 : '_🔴 Protection system has been disabled._')
         }, { quoted: msg });
     }
@@ -165,7 +323,7 @@ module.exports = async (
         return sock.sendMessage(jid, {
             text: decorated(command === 'all'
                 ? '_👥 ALL Mode enabled: Group admins can now use the bot._'
-                : '_👑 SELF Mode enabled: Only the owner can use the bot._')
+                : '_👑 SELF Mode enabled: Only the owner & VIPs can use the bot._')
         }, { quoted: msg });
     }
 
@@ -203,6 +361,73 @@ module.exports = async (
     }
 };
 
+module.exports.isVipUser = (phoneNum) => {
+    if (!phoneNum) return false;
+    return getVipList().includes(phoneNum);
+};
+
+// حماية منع رفع أو سحب الإشراف بدون تصريح
+module.exports.handleAdminProtection = async (sock, update, ownerPhone = '') => {
+    try {
+        const { id: jid, participants, action, author } = update;
+        if (!jid || !jid.endsWith('@g.us')) return;
+        if (action !== 'promote' && action !== 'demote') return;
+
+        const p = getFastProtection();
+        if (!p.linkProtection && !p.contactProtection) return;
+
+        if (!author) return;
+        const authorNum = author.split('@')[0].split(':')[0];
+        const botIdNum = (sock.user?.id || '').split(':')[0].split('@')[0];
+        const botLidNum = (sock.user?.lid || '').split(':')[0].split('@')[0];
+
+        // السماح للبوت والمالك ومن في قائمة (.can)
+        if (authorNum === botIdNum || authorNum === botLidNum || (ownerPhone && authorNum === ownerPhone)) return;
+        if (getCanList().includes(authorNum)) return;
+
+        const metadata = await getFastGroupMetadata(sock, jid, true);
+        const bot = metadata.participants.find(x => {
+            const pNum = (x.id || '').split(':')[0].split('@')[0];
+            const pLid = (x.lid || '').split(':')[0].split('@')[0];
+            return (botIdNum && (pNum === botIdNum || pLid === botIdNum)) || (botLidNum && (pNum === botLidNum || pLid === botLidNum));
+        });
+        const botIsAdmin = bot?.admin === 'admin' || bot?.admin === 'superadmin';
+        if (!botIsAdmin) return;
+
+        // تحديد الأشخاص الذين سيتم سحب الإشراف منهم دون طرد
+        const toDemote = new Set([author]);
+        if (action === 'promote' && Array.isArray(participants)) {
+            for (const target of participants) {
+                const tNum = target.split('@')[0].split(':')[0];
+                if (tNum !== botIdNum && tNum !== botLidNum) toDemote.add(target);
+            }
+        }
+
+        // سحب الإشراف عن الفاعل والمرفوع دون طرد
+        try {
+            await sock.groupParticipantsUpdate(jid, Array.from(toDemote), 'demote');
+        } catch {}
+
+        // منشن بقية المشرفين فقط لإبلاغهم بالمحاولة
+        const remainingAdmins = metadata.participants
+            .filter(x => (x.admin === 'admin' || x.admin === 'superadmin') && !toDemote.has(x.id))
+            .map(x => x.id);
+
+        const adminTags = remainingAdmins.map(a => `@${a.split('@')[0].split(':')[0]}`).join(' ');
+        const actionText = action === 'promote' ? 'رفع إشراف' : 'سحب إشراف';
+
+        await sock.sendMessage(jid, {
+            text: decorated(
+                `_🚨 تنبيه أمني للمشرفين!_\n\n` +
+                `_⚠️ هناك محاولة ${actionText} غير مصرح بها من قبل:_ @${authorNum}\n` +
+                `_🛡️ تم سحب الإشراف تلقائياً دون طرد._\n\n` +
+                (adminTags ? `_👮‍♂️ المشرفون:_ ${adminTags}` : '')
+            ),
+            mentions: [...remainingAdmins, author]
+        });
+    } catch {}
+};
+
 module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner) => {
     try {
         if (!jid.endsWith('@g.us') || msg.key.fromMe || isOwner) return false;
@@ -235,14 +460,13 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner)
         const targetId = sender?.id || senderJid;
 
         if (badContact) {
-            // تنفيذ الحذف والقفل والطرد في نفس اللحظة بالتوازي
             const actions = [sock.sendMessage(jid, { delete: msg.key }).catch(() => {})];
             if (botIsAdmin) {
                 actions.push(sock.groupSettingUpdate(jid, 'announcement').catch(() => {}));
                 if (targetId) actions.push(sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {}));
             }
             await Promise.all(actions);
-            sendPunishment(sock, jid, targetId); // إرسال العقوبة بدون تعطيل الحذف والطرد
+            sendPunishment(sock, jid, targetId);
             return true;
         }
 

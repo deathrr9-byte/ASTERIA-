@@ -23,7 +23,6 @@ if (!fs.existsSync(WARNINGS_FILE)) fs.writeFileSync(WARNINGS_FILE, '{}', 'utf8')
 if (!fs.existsSync(VIP_FILE)) fs.writeFileSync(VIP_FILE, '[]', 'utf8');
 if (!fs.existsSync(CAN_FILE)) fs.writeFileSync(CAN_FILE, '[]', 'utf8');
 
-// كاش سريع في الذاكرة
 const groupCache = new Map();
 const CACHE_TTL = 5 * 60 * 1000;
 let cachedProtection = null;
@@ -33,7 +32,6 @@ let cachedCan = null;
 let cachedVideoBuffer = fs.existsSync(VIDEO) ? fs.readFileSync(VIDEO) : null;
 let cachedPunishmentText = fs.existsSync(PUNISHMENT) ? fs.readFileSync(PUNISHMENT, 'utf8').trim() : null;
 
-// زخرفة بالخط الشفاف (الاقتباس)
 const decorated = (text) => {
     const full = `${ZAKH}\n${BOT_NAME}\n\n${text}\n\n${ZAKH}`;
     return full.split('\n').map(line => `> ${line}`).join('\n');
@@ -93,19 +91,15 @@ const contentOf = (msg) => normalizeMessageContent(msg.message) || msg.message |
 function extractTargetNumber(msg, remoteJid, args) {
     const c = contentOf(msg);
     const ctx = c.extendedTextMessage?.contextInfo;
-    // 1) منشن
     if (ctx?.mentionedJid?.length) {
         return ctx.mentionedJid[0].split('@')[0].split(':')[0];
     }
-    // 2) رد على رسالة
     if (ctx?.participant) {
         return ctx.participant.split('@')[0].split(':')[0];
     }
-    // 3) في المحادثة الخاصة
     if (!remoteJid.endsWith('@g.us')) {
         return remoteJid.split('@')[0].split(':')[0];
     }
-    // 4) رقم مكتوب مع الأمر
     if (args[0]) {
         const num = args[0].replace(/\D/g, '');
         if (num.length >= 8) return num;
@@ -183,7 +177,7 @@ async function showProtection(sock, jid, msg, getProtection) {
             sections: [{
                 title: 'Protection & Access Controls',
                 rows: [
-                    { header: 'Enable', title: '🟢 Enable Full Protection', description: 'Anti-Link, Anti-Contact & Anti-Admin (.on)', id: '.on' },
+                    { header: 'Enable', title: '🟢 Enable Full Protection', description: 'Anti-Link (3 warns) & Anti-Contact (.on)', id: '.on' },
                     { header: 'Disable', title: '🔴 Disable Full Protection', description: 'Turn off all protection (.off)', id: '.off' },
                     { header: 'Video', title: '🎬 Save Circle Video', description: 'Reply to a video with .ved', id: '.ved' },
                     { header: 'Message', title: '📝 Set Punishment Text', description: 'Use .mes followed by text', id: '.mes' },
@@ -191,8 +185,10 @@ async function showProtection(sock, jid, msg, getProtection) {
                     { header: 'Access', title: '👑 Owner Mode (SELF)', description: 'Restrict control to owner only (.self)', id: '.self' },
                     { header: 'VIP', title: '⭐ Add VIP User (.add)', description: 'Mention/Reply/DM to grant full bot access', id: '.add' },
                     { header: 'VIP', title: '📋 Show VIP List (.see)', description: 'View numbered VIP list with profile', id: '.see' },
+                    { header: 'VIP', title: '🗑️ Remove VIP User (.remove)', description: 'Remove by list number, mention, reply or DM', id: '.remove' },
                     { header: 'Admin Trust', title: '🛡️ Trust Admin Manager (.can)', description: 'Allow user to promote/demote admins', id: '.can' },
-                    { header: 'Admin Trust', title: '📋 Show Trusted List (.see2)', description: 'View numbered trusted managers with profile', id: '.see2' }
+                    { header: 'Admin Trust', title: '📋 Show Trusted List (.see2)', description: 'View numbered trusted managers with profile', id: '.see2' },
+                    { header: 'Admin Trust', title: '🗑️ Remove Trusted (.remove2)', description: 'Remove by list number, mention, reply or DM', id: '.remove2' }
                 ]
             }]
         })
@@ -202,8 +198,7 @@ async function showProtection(sock, jid, msg, getProtection) {
         text: decorated(
             `_『 🛡️ VENAR PROTECTION SYSTEM 』_\n\n` +
             `🔗 _Anti-Link:_ *${linkState}*\n` +
-            `👤 _Anti-Contact:_ *${contactState}*\n` +
-            `🛡️ _Anti-Promote/Demote:_ *${linkState}*\n\n` +
+            `👤 _Anti-Contact:_ *${contactState}*\n\n` +
             `_Select an option from the panel below._`
         ),
         footer: BOT_NAME,
@@ -234,7 +229,6 @@ module.exports = async (
         return showProtection(sock, jid, msg, getProtection);
     }
 
-    // إضافة شخص للقائمة المميزة (.add)
     if (command === 'add') {
         if (!isOwner) return;
         const target = extractTargetNumber(msg, jid, args);
@@ -253,7 +247,6 @@ module.exports = async (
         }, { quoted: msg });
     }
 
-    // عرض القائمة المميزة مع بروفايل صاحب البوت (.see)
     if (command === 'see') {
         const list = getVipList();
         if (list.length === 0) {
@@ -268,7 +261,25 @@ module.exports = async (
         );
     }
 
-    // إضافة شخص لقائمة صلاحية رفع وسحب الإشراف (.can)
+    if (command === 'remove') {
+        if (!isOwner) return;
+        const list = getVipList();
+        let target = null;
+        if (args[0] && /^\d+$/.test(args[0]) && Number(args[0]) >= 1 && Number(args[0]) <= list.length) {
+            target = list[Number(args[0]) - 1];
+        } else {
+            target = extractTargetNumber(msg, jid, args);
+        }
+        if (!target || !list.includes(target)) {
+            return sock.sendMessage(jid, { text: decorated('_⚠️ الشخص غير موجود في القائمة المميزة. استخدم المنشن أو الرد أو رقمه في القائمة (مثال: .remove 1)._') }, { quoted: msg });
+        }
+        saveVipList(list.filter(n => n !== target));
+        return sock.sendMessage(jid, {
+            text: decorated(`_🗑️ تم حذف @${target} من القائمة المميزة بنجاح._`),
+            mentions: [`${target}@s.whatsapp.net`]
+        }, { quoted: msg });
+    }
+
     if (command === 'can') {
         if (!isOwner) return;
         const target = extractTargetNumber(msg, jid, args);
@@ -287,7 +298,6 @@ module.exports = async (
         }, { quoted: msg });
     }
 
-    // عرض قائمة المصرح لهم برفع وسحب الإشراف مع بروفايل صاحب البوت (.see2)
     if (command === 'see2') {
         const list = getCanList();
         if (list.length === 0) {
@@ -302,6 +312,25 @@ module.exports = async (
         );
     }
 
+    if (command === 'remove2') {
+        if (!isOwner) return;
+        const list = getCanList();
+        let target = null;
+        if (args[0] && /^\d+$/.test(args[0]) && Number(args[0]) >= 1 && Number(args[0]) <= list.length) {
+            target = list[Number(args[0]) - 1];
+        } else {
+            target = extractTargetNumber(msg, jid, args);
+        }
+        if (!target || !list.includes(target)) {
+            return sock.sendMessage(jid, { text: decorated('_⚠️ الشخص غير موجود في قائمة صلاحية الإشراف. استخدم المنشن أو الرد أو رقمه في القائمة (مثال: .remove2 1)._') }, { quoted: msg });
+        }
+        saveCanList(list.filter(n => n !== target));
+        return sock.sendMessage(jid, {
+            text: decorated(`_🗑️ تم حذف @${target} من قائمة صلاحية الإشراف بنجاح._`),
+            mentions: [`${target}@s.whatsapp.net`]
+        }, { quoted: msg });
+    }
+
     if (command === 'on' || command === 'off') {
         const enabled = command === 'on';
         const p = getProtection();
@@ -311,7 +340,7 @@ module.exports = async (
         cachedProtection = p;
         return sock.sendMessage(jid, {
             text: decorated(enabled
-                ? '_🟢 Protection enabled: Anti-Link (3 warnings), Anti-Contact & Anti-Promote/Demote._'
+                ? '_🟢 Protection enabled: Anti-Link (3 warnings) & Anti-Contact (instant lock & kick)._'
                 : '_🔴 Protection system has been disabled._')
         }, { quoted: msg });
     }
@@ -323,7 +352,7 @@ module.exports = async (
         return sock.sendMessage(jid, {
             text: decorated(command === 'all'
                 ? '_👥 ALL Mode enabled: Group admins can now use the bot._'
-                : '_👑 SELF Mode enabled: Only the owner & VIPs can use the bot._')
+                : '_👑 SELF Mode enabled: Only the owner can use the bot._')
         }, { quoted: msg });
     }
 
@@ -366,7 +395,6 @@ module.exports.isVipUser = (phoneNum) => {
     return getVipList().includes(phoneNum);
 };
 
-// حماية منع رفع أو سحب الإشراف بدون تصريح
 module.exports.handleAdminProtection = async (sock, update, ownerPhone = '') => {
     try {
         const { id: jid, participants, action, author } = update;
@@ -381,7 +409,6 @@ module.exports.handleAdminProtection = async (sock, update, ownerPhone = '') => 
         const botIdNum = (sock.user?.id || '').split(':')[0].split('@')[0];
         const botLidNum = (sock.user?.lid || '').split(':')[0].split('@')[0];
 
-        // السماح للبوت والمالك ومن في قائمة (.can)
         if (authorNum === botIdNum || authorNum === botLidNum || (ownerPhone && authorNum === ownerPhone)) return;
         if (getCanList().includes(authorNum)) return;
 
@@ -394,7 +421,6 @@ module.exports.handleAdminProtection = async (sock, update, ownerPhone = '') => 
         const botIsAdmin = bot?.admin === 'admin' || bot?.admin === 'superadmin';
         if (!botIsAdmin) return;
 
-        // تحديد الأشخاص الذين سيتم سحب الإشراف منهم دون طرد
         const toDemote = new Set([author]);
         if (action === 'promote' && Array.isArray(participants)) {
             for (const target of participants) {
@@ -403,12 +429,10 @@ module.exports.handleAdminProtection = async (sock, update, ownerPhone = '') => 
             }
         }
 
-        // سحب الإشراف عن الفاعل والمرفوع دون طرد
         try {
             await sock.groupParticipantsUpdate(jid, Array.from(toDemote), 'demote');
         } catch {}
 
-        // منشن بقية المشرفين فقط لإبلاغهم بالمحاولة
         const remainingAdmins = metadata.participants
             .filter(x => (x.admin === 'admin' || x.admin === 'superadmin') && !toDemote.has(x.id))
             .map(x => x.id);

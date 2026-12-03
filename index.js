@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 
-// 🔧 إصلاح حرج: fallback من gifted-baileys إلى @whiskeysockets/baileys
+// 🔧 fallback من gifted-baileys إلى @whiskeysockets/baileys
 let jidNormalizedUser;
 try {
     ({ jidNormalizedUser } = require('gifted-baileys'));
@@ -99,7 +99,16 @@ function loadCommands() {
 }
 loadCommands();
 
+// 🔧 إصلاح: منع إرفاق نفس السوكيت أكثر من مرة (كان يُرفق مرتين → ردود مكررة)
+const attachedSockets = new WeakSet();
+
 function attachHandlers(sock, ownerPhone = '') {
+    if (attachedSockets.has(sock)) {
+        console.log(`⚠️ [handler] attachHandlers skipped — already attached for this socket`);
+        return;
+    }
+    attachedSockets.add(sock);
+
     const sessionId = String(ownerPhone || 'default').replace(/\D/g, '') || 'default';
     const store = getSessionStore(sessionId);
 
@@ -117,7 +126,6 @@ function attachHandlers(sock, ownerPhone = '') {
     });
 
     sock.ev.on('messages.upsert', async (m) => {
-        // 🔧 إصلاح: try/catch خارجي حتى لا تُعطل رسالة واحدة كل الأوامر
         try {
             if (m.type !== 'notify') return;
 
@@ -150,7 +158,7 @@ function attachHandlers(sock, ownerPhone = '') {
                         (botNumber !== '' && (senderNumber === botNumber || altNumber === botNumber)) ||
                         (botLidNumber !== '' && (senderNumber === botLidNumber || altNumber === botLidNumber));
 
-                    // 1) الحماية التلقائية للروابط وجهات الاتصال
+                    // 1) الحماية التلقائية
                     if (remoteJid.endsWith('@g.us') && typeof protectionCommand.handleAutoProtection === 'function') {
                         const wasDeleted = await protectionCommand.handleAutoProtection(sock, msg, remoteJid, senderJid, isOwner, sessionId);
                         if (wasDeleted) continue;
@@ -182,7 +190,6 @@ function attachHandlers(sock, ownerPhone = '') {
                     const text = rawText.trim();
                     if (!text) continue;
 
-                    // منع البوت من قراءة رسائله المرسلة بنفسه
                     if (text.startsWith(`> ${ZAKH}`) || text.startsWith(ZAKH)) continue;
 
                     const isCommand = text.startsWith('.');
@@ -214,7 +221,6 @@ function attachHandlers(sock, ownerPhone = '') {
                     const command = args.shift().toLowerCase();
 
                     if (command === 'menu' || command === 'اوامر' || command === 'أوامر') {
-                        // 🔧 إصلاح: try/catch حتى لا يُعطل menu بقية الأوامر
                         try {
                             await menuCommand(sock, msg, remoteJid, isOwner, formatMsg, ownerNum);
                         } catch (e) {
@@ -230,7 +236,6 @@ function attachHandlers(sock, ownerPhone = '') {
                     ];
 
                     if (protectionCmds.includes(command)) {
-                        // 🔧 إصلاح: try/catch
                         try {
                             await protectionCommand(
                                 sock, msg, command, args, remoteJid, senderJid, isOwner,
@@ -255,7 +260,6 @@ function attachHandlers(sock, ownerPhone = '') {
                         }
                     }
                 } catch (innerErr) {
-                    // 🔧 إصلاح: خطأ في رسالة واحدة لا يوقف بقية الرسائل
                     console.error('❌ [handler] message processing error:', innerErr.message);
                 }
             }
@@ -269,10 +273,9 @@ function attachHandlers(sock, ownerPhone = '') {
 
 module.exports = { attachHandlers };
 
-// 🔧 إصلاح: try/catch حول require telegram حتى لا يكسر الملف كله
 try {
     require('./telegram');
 } catch (e) {
     console.error('❌ [handler] failed to load telegram.js:', e.message);
     console.error('   Stack:', e.stack);
-                }
+               }

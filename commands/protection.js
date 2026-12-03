@@ -45,7 +45,7 @@ function getVipList() {
 }
 function saveVipList(list) {
     cachedVip = list;
-    fs.promises.writeFile(VIP_FILE, JSON.stringify(list, null, 2), 'utf8').catch(() => {});
+    fs.writeFileSync(VIP_FILE, JSON.stringify(list, null, 2), 'utf8');
 }
 
 function getCanList() {
@@ -56,7 +56,7 @@ function getCanList() {
 }
 function saveCanList(list) {
     cachedCan = list;
-    fs.promises.writeFile(CAN_FILE, JSON.stringify(list, null, 2), 'utf8').catch(() => {});
+    fs.writeFileSync(CAN_FILE, JSON.stringify(list, null, 2), 'utf8');
 }
 
 function getWarnings() {
@@ -185,10 +185,8 @@ async function showProtection(sock, jid, msg, getProtection) {
                     { header: 'Access', title: '👑 Owner Mode (SELF)', description: 'Restrict control to owner only (.self)', id: '.self' },
                     { header: 'VIP', title: '⭐ Add VIP User (.add)', description: 'Mention/Reply/DM to grant full bot access', id: '.add' },
                     { header: 'VIP', title: '📋 Show VIP List (.see)', description: 'View numbered VIP list with profile', id: '.see' },
-                    { header: 'VIP', title: '🗑️ Remove VIP User (.remove)', description: 'Remove by list number, mention, reply or DM', id: '.remove' },
                     { header: 'Admin Trust', title: '🛡️ Trust Admin Manager (.can)', description: 'Allow user to promote/demote admins', id: '.can' },
-                    { header: 'Admin Trust', title: '📋 Show Trusted List (.see2)', description: 'View numbered trusted managers with profile', id: '.see2' },
-                    { header: 'Admin Trust', title: '🗑️ Remove Trusted (.remove2)', description: 'Remove by list number, mention, reply or DM', id: '.remove2' }
+                    { header: 'Admin Trust', title: '📋 Show Trusted List (.see2)', description: 'View numbered trusted managers with profile', id: '.see2' }
                 ]
             }]
         })
@@ -198,7 +196,10 @@ async function showProtection(sock, jid, msg, getProtection) {
         text: decorated(
             `_『 🛡️ VENAR PROTECTION SYSTEM 』_\n\n` +
             `🔗 _Anti-Link:_ *${linkState}*\n` +
-            `👤 _Anti-Contact:_ *${contactState}*\n\n` +
+            `👤 _Anti-Contact:_ *${contactState}*\n` +
+            `🛡️ _Anti-Promote/Demote:_ *${linkState}*\n\n` +
+            `🗑️ _Remove VIP:_ *.remove*\n` +
+            `🗑️ _Remove Trusted:_ *.remove2*\n\n` +
             `_Select an option from the panel below._`
         ),
         footer: BOT_NAME,
@@ -271,11 +272,11 @@ module.exports = async (
             target = extractTargetNumber(msg, jid, args);
         }
         if (!target || !list.includes(target)) {
-            return sock.sendMessage(jid, { text: decorated('_⚠️ الشخص غير موجود في القائمة المميزة. استخدم المنشن أو الرد أو رقمه في القائمة (مثال: .remove 1)._') }, { quoted: msg });
+            return sock.sendMessage(jid, { text: decorated('_⚠️ الشخص غير موجود في القائمة المميزة. استخدم الرقم في القائمة (مثال: .remove 1) أو المنشن أو الرد أو الخاص._') }, { quoted: msg });
         }
         saveVipList(list.filter(n => n !== target));
         return sock.sendMessage(jid, {
-            text: decorated(`_🗑️ تم حذف @${target} من القائمة المميزة بنجاح._`),
+            text: decorated(`_🗑️ تم حذف @${target} من القائمة المميزة بنجاح، ولم يعد يملك صلاحيات البوت._`),
             mentions: [`${target}@s.whatsapp.net`]
         }, { quoted: msg });
     }
@@ -322,11 +323,11 @@ module.exports = async (
             target = extractTargetNumber(msg, jid, args);
         }
         if (!target || !list.includes(target)) {
-            return sock.sendMessage(jid, { text: decorated('_⚠️ الشخص غير موجود في قائمة صلاحية الإشراف. استخدم المنشن أو الرد أو رقمه في القائمة (مثال: .remove2 1)._') }, { quoted: msg });
+            return sock.sendMessage(jid, { text: decorated('_⚠️ الشخص غير موجود في قائمة صلاحية الإشراف. استخدم الرقم في القائمة (مثال: .remove2 1) أو المنشن أو الرد أو الخاص._') }, { quoted: msg });
         }
         saveCanList(list.filter(n => n !== target));
         return sock.sendMessage(jid, {
-            text: decorated(`_🗑️ تم حذف @${target} من قائمة صلاحية الإشراف بنجاح._`),
+            text: decorated(`_🗑️ تم حذف @${target} من قائمة صلاحية الإشراف بنجاح، ولم يعد مصرحاً له برفع أو سحب الإشراف._`),
             mentions: [`${target}@s.whatsapp.net`]
         }, { quoted: msg });
     }

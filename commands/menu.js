@@ -1,7 +1,6 @@
 const fs = require('fs');
 const path = require('path');
 
-// 🔧 sendInteractiveMessage فقط (الطريقة المؤكدة للعمل)
 let sendInteractiveMessage = null;
 try {
     ({ sendInteractiveMessage } = require('gifted-btns'));
@@ -14,7 +13,6 @@ try {
 
 const BOT_NAME = '⏤͟͟͞͞𝑽𝑬𝑵𝑨𝑹↯⃝❄️';
 
-// 🚀 cache صورة zarf — تُقرأ من القرص مرة واحدة فقط
 let zarfCache = null;
 let zarfChecked = false;
 function getZarfImage() {
@@ -36,7 +34,6 @@ function getZarfImage() {
     return null;
 }
 
-// ⚠️ تصدير كـ function (index.js يستدعيها كـ function)
 module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '') => {
     const linkedOwner = ownerNum || (sock.user?.id || '').split(':')[0].split('@')[0] || '';
 
@@ -47,7 +44,6 @@ module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '')
         `_Tap the button below to access the sections._`
     );
 
-    // 🔧 الشكل الصحيح: quick_reply عبر interactiveButtons
     const buttons = [{
         name: 'quick_reply',
         buttonParamsJson: JSON.stringify({
@@ -58,19 +54,34 @@ module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '')
 
     const zarfImage = getZarfImage();
 
-    // 1️⃣ الطريقة الأساسية: sendInteractiveMessage (المؤكدة)
+    // 1️⃣ المحاولة الأولى: صورة + زر تفاعلي (باستخدام text بدلاً من caption)
     if (sendInteractiveMessage) {
+        if (zarfImage) {
+            try {
+                return await sendInteractiveMessage(sock, remoteJid, {
+                    image: zarfImage,
+                    text: menuText,
+                    footer: BOT_NAME,
+                    interactiveButtons: buttons
+                }, { quoted: msg });
+            } catch (e) {
+                console.error('❌ [menu] Image+Buttons failed:', e.message);
+            }
+        }
+
+        // 2️⃣ المحاولة الثانية: نص + زر تفاعلي (إذا رفضت المكتبة الصورة)
         try {
-            const payload = zarfImage
-                ? { image: zarfImage, caption: menuText, footer: BOT_NAME, interactiveButtons: buttons }
-                : { text: menuText, footer: BOT_NAME, interactiveButtons: buttons };
-            return await sendInteractiveMessage(sock, remoteJid, payload, { quoted: msg });
+            return await sendInteractiveMessage(sock, remoteJid, {
+                text: menuText,
+                footer: BOT_NAME,
+                interactiveButtons: buttons
+            }, { quoted: msg });
         } catch (e) {
-            console.error('❌ [menu] sendInteractiveMessage failed:', e.message);
+            console.error('❌ [menu] Text+Buttons failed:', e.message);
         }
     }
 
-    // 2️⃣ الاحتياط الأخير: نص + صورة
+    // 3️⃣ الاحتياط الأخير: صورة + نص بدون زر
     const fallbackText = menuText + '\n\n_📂 Sections: .sections_';
     if (zarfImage) {
         try {

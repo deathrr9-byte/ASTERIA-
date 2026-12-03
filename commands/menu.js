@@ -1,31 +1,35 @@
+const fs = require('fs');
+const path = require('path');
 const { sendInteractiveMessage } = require('gifted-btns');
 
 const BOT_NAME = '⏤͟͟͞͞𝑽𝑬𝑵𝑨𝑹↯⃝❄️';
 
 module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '') => {
-    const linkedOwner = ownerNum || (sock.user?.id || '').split(':')[0].split('@')[0] || 'Unknown';
+    const linkedOwner = ownerNum || (sock.user?.id || '').split(':')[0].split('@')[0] || '';
+    const zarfPath = path.join(__dirname, '../zarf.jpg');
 
     const buttons = [{
-        name: 'single_select',
+        name: 'quick_reply',
         buttonParamsJson: JSON.stringify({
-            title: '❄️ VENAR MENU',
-            sections: [{
-                title: 'Main Sections',
-                rows: [
-                    { header: 'Protection', title: '🛡️ Protection Panel', description: 'Anti-Link, Anti-Contact, VIP & Admin Trust', id: '.sections' }
-                ]
-            }]
+            display_text: '📂 Sections ↪',
+            id: '.sections'
         })
     }];
 
-    return sendInteractiveMessage(sock, remoteJid, {
+    const payload = {
         text: formatMsg(
-            `_『 ❄️ VENAR BOT MENU 』_\n\n` +
-            `👑 _OWNER:_ *+${linkedOwner}*\n` +
-            `⚡ _STATUS:_ *Online 🟢*\n\n` +
-            `_Select a section from the menu below._`
+            `_『 OWNER 👑 』_\n` +
+            (linkedOwner ? `_+${linkedOwner}_\n\n` : '\n') +
+            `_Welcome to the VENAR Control System._\n` +
+            `_Tap the button below to access the sections._`
         ),
         footer: BOT_NAME,
         interactiveButtons: buttons
-    }, { quoted: msg });
+    };
+
+    if (fs.existsSync(zarfPath)) {
+        payload.image = fs.readFileSync(zarfPath);
+    }
+
+    return sendInteractiveMessage(sock, remoteJid, payload, { quoted: msg });
 };

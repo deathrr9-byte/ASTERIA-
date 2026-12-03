@@ -278,4 +278,4 @@ try {
 } catch (e) {
     console.error('❌ [handler] failed to load telegram.js:', e.message);
     console.error('   Stack:', e.stack);
-               }
+}

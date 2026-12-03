@@ -72,11 +72,13 @@ function attachHandlers(sock, ownerPhone = '') {
             const ownerNum = ownerPhone || access.owner;
             const isOwner = isFromMe || (ownerNum !== '' && senderNumber === ownerNum);
 
+            // 1) الحماية التلقائية للروابط وجهات الاتصال (تعمل بسرعة مع الكاش)
             if (remoteJid.endsWith('@g.us') && typeof protectionCommand.handleAutoProtection === 'function') {
                 const wasDeleted = await protectionCommand.handleAutoProtection(sock, msg, remoteJid, senderJid, isOwner);
                 if (wasDeleted) continue;
             }
 
+            // 2) استخراج النص أو زر القائمة أولاً قبل أي طلب لبيانات الجروب
             const nativeParams = msg.message.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson;
             let nativeButtonId = '';
             if (nativeParams) {
@@ -102,8 +104,14 @@ function attachHandlers(sock, ownerPhone = '') {
             const text = rawText.trim();
             if (!text) continue;
 
+            // تجاهل فوري لأي رسالة عادية ليست أمراً
+            const isCommand = text.startsWith('.');
+            const cleanText = isCommand ? text.slice(1).trim() : (buttonId ? buttonId.replace(/^\./, '').trim() : '');
+            if (!cleanText) continue;
+
+            // 3) التحقق من الإشراف فقط إذا لم يكن المالك وكان الوضع ALL
             let isAdmin = false;
-            if (remoteJid.endsWith('@g.us')) {
+            if (!isOwner && access.mode === 'all' && remoteJid.endsWith('@g.us')) {
                 try {
                     const metadata = await sock.groupMetadata(remoteJid);
                     const participant = metadata.participants.find(
@@ -115,10 +123,6 @@ function attachHandlers(sock, ownerPhone = '') {
 
             const canManage = isOwner || (access.mode === 'all' && isAdmin);
             if (!canManage) continue;
-
-            const isCommand = text.startsWith('.');
-            const cleanText = isCommand ? text.slice(1).trim() : (buttonId ? buttonId.replace(/^\./, '').trim() : '');
-            if (!cleanText) continue;
 
             const args = cleanText.split(/\s+/);
             const command = args.shift().toLowerCase();

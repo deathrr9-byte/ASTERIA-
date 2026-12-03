@@ -10,6 +10,7 @@ const {
 const P = require('pino');
 const fs = require('fs');
 const path = require('path');
+const { attachHandlers } = require('./index');
 
 const TOKEN = '8825788495:AAEr_U0uZd9xBulwvTRkkIFR9OwFU-RNeYc';
 const API = `https://api.telegram.org/bot${TOKEN}`;
@@ -119,9 +120,12 @@ async function connectUserSession(phone, chatId, loadingId, isRetry = false) {
     activeSockets.set(phone, sock);
     sock.ev.on('creds.update', saveCreds);
 
+    // تفعيل الأوامر والحماية لهذا الحساب المربوط
+    attachHandlers(sock, phone);
+
     let expireTimer = null;
 
-    if (!state.creds.registered && !isRetry) {
+    if (!state.creds.registered && !isRetry && chatId) {
         await new Promise(r => setTimeout(r, 1500));
         try {
             const code = await sock.requestPairingCode(phone);
@@ -161,10 +165,15 @@ Open WhatsApp > Linked Devices > Link with phone number.`;
     sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
         if (connection === 'open') {
             if (expireTimer) clearTimeout(expireTimer);
-            let list = getLinked().filter(u => u.phone !== phone && u.chatId !== chatId);
-            list.push({ chatId, phone, connectedAt: Date.now() });
-            saveLinked(list);
-            await tgCall('sendMessage', { chat_id: chatId, text: `✅ WhatsApp account +${phone} linked and connected successfully!` });
+            console.log(`✅ WhatsApp Connected: +${phone}`);
+            if (chatId) {
+                let list = getLinked().filter(u => u.phone !== phone && u.chatId !== chatId);
+                list.push({ chatId, phone, connectedAt: Date.now() });
+                saveLinked(list);
+                if (!isRetry) {
+                    await tgCall('sendMessage', { chat_id: chatId, text: `✅ WhatsApp account +${phone} linked and ready! Try sending .menu` });
+                }
+            }
         }
 
         if (connection === 'close') {
@@ -172,8 +181,9 @@ Open WhatsApp > Linked Devices > Link with phone number.`;
             if (statusCode === DisconnectReason.loggedOut) {
                 if (expireTimer) clearTimeout(expireTimer);
                 activeSockets.delete(phone);
+                saveLinked(getLinked().filter(u => u.phone !== phone));
             } else if (statusCode === 515 || state.creds.registered) {
-                setTimeout(() => connectUserSession(phone, chatId, null, true), 1500);
+                setTimeout(() => connectUserSession(phone, chatId, null, true), 2000);
             }
         }
     });
@@ -264,6 +274,13 @@ async function handleMessage(msg) {
     if (fs.existsSync(sessionDir)) fs.rmSync(sessionDir, { recursive: true, force: true });
 
     await connectUserSession(phone, chatId, loading?.result?.message_id, false);
+}
+
+// إعادة تشغيل جميع الحسابات المربوطة مسبقاً عند بدء السيرفر
+for (const user of getLinked()) {
+    if (user.phone && fs.existsSync(path.join(SESSIONS_ROOT, user.phone))) {
+        connectUserSession(user.phone, user.chatId, null, true).catch(() => {});
+    }
 }
 
 let offset = 0;

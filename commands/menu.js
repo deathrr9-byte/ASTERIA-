@@ -6,7 +6,11 @@ const BOT_NAME = '⏤͟͟͞͞𝑽𝑬𝑵𝑨𝑹↯⃝❄️';
 
 module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '') => {
     const linkedOwner = ownerNum || (sock.user?.id || '').split(':')[0].split('@')[0] || '';
-    const zarfPath = path.join(__dirname, '../zarf.jpg');
+    const possiblePaths = [
+        path.join(__dirname, '../zarf.jpg'),
+        path.join(process.cwd(), 'zarf.jpg')
+    ];
+    const zarfPath = possiblePaths.find(p => fs.existsSync(p));
 
     const menuText = formatMsg(
         `_『 OWNER 👑 』_\n` +
@@ -23,16 +27,18 @@ module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '')
         })
     }];
 
-    const payload = {
-        caption: menuText,
-        text: menuText,
-        footer: BOT_NAME,
-        interactiveButtons: buttons
-    };
-
-    if (fs.existsSync(zarfPath)) {
-        payload.image = fs.readFileSync(zarfPath);
-    }
+    const payload = zarfPath
+        ? {
+            image: fs.readFileSync(zarfPath),
+            caption: menuText,
+            footer: BOT_NAME,
+            interactiveButtons: buttons
+        }
+        : {
+            text: menuText,
+            footer: BOT_NAME,
+            interactiveButtons: buttons
+        };
 
     return sendInteractiveMessage(sock, remoteJid, payload, { quoted: msg });
 };

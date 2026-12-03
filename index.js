@@ -8,7 +8,6 @@ const protectionCommand = require('./commands/protection');
 const BOT_NAME = "⏤͟͟͞͞𝑽𝑬𝑵𝑨𝑹↯⃝❄️";
 const ZAKH = "⎈━━═☾• ❮❄️❯ •☽═━━⎈";
 
-// تنسيق الرسائل بالخط الشفاف (الاقتباس)
 function formatMsg(text) {
     const full = `${ZAKH}\n${BOT_NAME}\n\n${text}\n\n${ZAKH}`;
     return full.split('\n').map(line => `> ${line}`).join('\n');
@@ -62,7 +61,6 @@ loadCommands();
 function attachHandlers(sock, ownerPhone = '') {
     const startTime = Math.floor(Date.now() / 1000);
 
-    // حماية رفع وسحب الإشراف التلقائية
     sock.ev.on('group-participants.update', async (update) => {
         if (typeof protectionCommand.handleAdminProtection === 'function') {
             await protectionCommand.handleAdminProtection(sock, update, ownerPhone);
@@ -78,7 +76,6 @@ function attachHandlers(sock, ownerPhone = '') {
             const remoteJid = msg.key.remoteJid;
             if (!remoteJid || remoteJid === 'status@broadcast') continue;
 
-            // منع البوت من الرد على رسائله الخاصة أو الرسائل القديمة عند إعادة التشغيل
             const msgId = msg.key.id || '';
             if (msgId.startsWith('BAE5') || msgId.startsWith('3EB0')) continue;
             const msgTime = Number(msg.messageTimestamp || 0);
@@ -92,13 +89,11 @@ function attachHandlers(sock, ownerPhone = '') {
             const ownerNum = ownerPhone || access.owner || botNumber;
             const isOwner = isFromMe || (ownerNum !== '' && senderNumber === ownerNum);
 
-            // 1) الحماية التلقائية للروابط وجهات الاتصال
             if (remoteJid.endsWith('@g.us') && typeof protectionCommand.handleAutoProtection === 'function') {
                 const wasDeleted = await protectionCommand.handleAutoProtection(sock, msg, remoteJid, senderJid, isOwner);
                 if (wasDeleted) continue;
             }
 
-            // 2) استخراج النص أو زر القائمة
             const nativeParams = msg.message.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson;
             let nativeButtonId = '';
             if (nativeParams) {
@@ -128,7 +123,6 @@ function attachHandlers(sock, ownerPhone = '') {
             const cleanText = isCommand ? text.slice(1).trim() : (buttonId ? buttonId.replace(/^\./, '').trim() : '');
             if (!cleanText) continue;
 
-            // 3) التحقق من القائمة المميزة (VIP) أو الإشراف
             const isVip = typeof protectionCommand.isVipUser === 'function'
                 ? protectionCommand.isVipUser(senderNumber)
                 : false;
@@ -158,7 +152,7 @@ function attachHandlers(sock, ownerPhone = '') {
             const protectionCmds = [
                 'sections', 'اقسام', 'أقسام', 'sec_protection', 'حماية', 'الحماية',
                 'on', 'off', 'all', 'self', 'mes', 'ved',
-                'add', 'see', 'can', 'see2'
+                'add', 'see', 'remove', 'can', 'see2', 'remove2'
             ];
 
             if (protectionCmds.includes(command)) {
@@ -186,5 +180,4 @@ function attachHandlers(sock, ownerPhone = '') {
 
 module.exports = { attachHandlers };
 
-// تشغيل بوت التيليجرام ومدير جلسات الواتساب
 require('./telegram');

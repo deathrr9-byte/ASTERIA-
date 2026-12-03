@@ -4,8 +4,24 @@ const pino = require('pino');
 const { exec } = require('child_process');
 const { promisify } = require('util');
 const execAsync = promisify(exec);
-const { sendInteractiveMessage } = require('gifted-btns');
-const { downloadMediaMessage, normalizeMessageContent, jidNormalizedUser } = require('gifted-baileys');
+
+// 🔧 إصلاح حرج: fallback من gifted-baileys إلى @whiskeysockets/baileys
+let Baileys;
+try {
+    Baileys = require('gifted-baileys');
+} catch (e) {
+    Baileys = require('@whiskeysockets/baileys');
+    console.log('⚠️ [protection] gifted-baileys not found, using @whiskeysockets/baileys');
+}
+const { downloadMediaMessage, normalizeMessageContent, jidNormalizedUser } = Baileys;
+
+// 🔧 إصلاح حرج: fallback لـ gifted-btns (يجب أن يكون آمناً)
+let sendInteractiveMessage = null;
+try {
+    ({ sendInteractiveMessage } = require('gifted-btns'));
+} catch (e) {
+    console.warn('⚠️ [protection] gifted-btns not installed — interactive buttons will use text fallback');
+}
 
 const BOT_NAME = '⏤͟͟͞͞𝑽𝑬𝑵𝑨𝑹↯⃝❄️';
 const ZAKH = '⎈━━═☾• ❮❄️❯ •☽═━━⎈';
@@ -208,19 +224,33 @@ async function showProtection(mem, sock, jid, msg, getProtection) {
         })
     }];
 
-    return sendInteractiveMessage(sock, jid, {
-        text: decorated(
-            `_『 🛡️ VENAR PROTECTION SYSTEM 』_\n\n` +
-            `🔗 _Anti-Link:_ *${linkState}*\n` +
-            `👤 _Anti-Contact:_ *${contactState}*\n` +
-            `🛡️ _Anti-Promote/Demote:_ *${linkState}*\n\n` +
-            `🗑️ _Remove VIP:_ *.remove*\n` +
-            `🗑️ _Remove Trusted:_ *.remove2*\n\n` +
-            `_Select an option from the panel below._`
-        ),
-        footer: BOT_NAME,
-        interactiveButtons: buttons
-    }, { quoted: msg });
+    const textPayload = decorated(
+        `_『 🛡️ VENAR PROTECTION SYSTEM 』_\n\n` +
+        `🔗 _Anti-Link:_ *${linkState}*\n` +
+        `👤 _Anti-Contact:_ *${contactState}*\n` +
+        `🛡️ _Anti-Promote/Demote:_ *${linkState}*\n\n` +
+        `🗑️ _Remove VIP:_ *.remove*\n` +
+        `🗑️ _Remove Trusted:_ *.remove2*\n\n` +
+        `_Select an option from the panel below._`
+    );
+
+    if (!sendInteractiveMessage) {
+        // fallback: نص بدل الأزرار
+        return sock.sendMessage(jid, {
+            text: textPayload + '\n\n_📂 Sections: .on | .off | .ved | .mes | .add | .see_'
+        }, { quoted: msg });
+    }
+
+    try {
+        return await sendInteractiveMessage(sock, jid, {
+            text: textPayload,
+            footer: BOT_NAME,
+            interactiveButtons: buttons
+        }, { quoted: msg });
+    } catch (e) {
+        console.error('❌ [protection] showProtection error:', e.message);
+        return sock.sendMessage(jid, { text: textPayload }, { quoted: msg });
+    }
 }
 
 function sendPunishment(mem, sock, jid, mentionJid, customText) {
@@ -407,10 +437,14 @@ module.exports = async (
             return sock.sendMessage(jid, { text: decorated('_⚠️ Reply to a video with .ved to save it._') }, { quoted: msg });
         }
         try {
+            // 🔧 إصلاح: إضافة reuploadRequest لضمان تنزيل الفيديوهات القديمة
             const buffer = await downloadMediaMessage({
                 key: { remoteJid: jid, id: ctx.stanzaId, participant: ctx.participant },
                 message: quoted
-            }, 'buffer', {}, { logger: pino({ level: 'silent' }) });
+            }, 'buffer', {}, {
+                logger: pino({ level: 'silent' }),
+                reuploadRequest: sock.updateMediaMessage
+            });
 
             const rawVideo = path.join(mem.dir, 'raw_video.mp4');
             fs.writeFileSync(rawVideo, buffer);
@@ -427,7 +461,8 @@ module.exports = async (
 
             mem.videoBuffer = fs.readFileSync(mem.files.video);
             return sock.sendMessage(jid, { text: decorated('_✅ Circle punishment video saved successfully._') }, { quoted: msg });
-        } catch {
+        } catch (e) {
+            console.error('❌ [ved]', e.message);
             return sock.sendMessage(jid, { text: decorated('_❌ Failed to save video._') }, { quoted: msg });
         }
     }
@@ -560,9 +595,7 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner,
         const targetId = sender?.id || senderJid;
 
         if (badContact) {
-            // 1) حذف جهة الاتصال أولاً على الفور
             await sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
-            // 2) قفل الجروب ثانياً ثم الطرد والعقوبة
             if (botIsAdmin) {
                 await sock.groupSettingUpdate(jid, 'announcement').catch(() => {});
                 if (targetId) sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {});
@@ -572,7 +605,6 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner,
         }
 
         if (badLink) {
-            // حذف الرابط فوراً بأقصى سرعة
             const deleteTask = sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
 
             const warnings = mem.warnings;

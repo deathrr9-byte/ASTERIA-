@@ -1,10 +1,16 @@
 const fs = require('fs');
 const path = require('path');
 
-// 🔧 fallback آمن لـ gifted-btns
+// 🔧 fallback آمن لـ gifted-btns (نستورد كلتا الدالتين)
+let sendButtons = null;
 let sendInteractiveMessage = null;
 try {
-    ({ sendInteractiveMessage } = require('gifted-btns'));
+    const gifted = require('gifted-btns');
+    sendButtons = gifted.sendButtons || null;
+    sendInteractiveMessage = gifted.sendInteractiveMessage || null;
+    if (!sendButtons && !sendInteractiveMessage) {
+        console.warn('⚠️ [menu] gifted-btns has no sendButtons/sendInteractiveMessage export');
+    }
 } catch (e) {
     console.warn('⚠️ [menu] gifted-btns not installed — using text fallback');
 }
@@ -33,7 +39,7 @@ function getZarfImage() {
     return null;
 }
 
-// ⚠️ مهم: تصدير كـ function (index.js يستدعيها كـ function)
+// ⚠️ تصدير كـ function (index.js يستدعيها كـ function)
 module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '') => {
     const linkedOwner = ownerNum || (sock.user?.id || '').split(':')[0].split('@')[0] || '';
 
@@ -54,7 +60,18 @@ module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '')
 
     const zarfImage = getZarfImage();
 
-    // 🔧 محاولة إرسال الأزرار التفاعلية أولاً
+    // 🔧 محاولة 1: sendButtons (traditional — الصحيح لـ quick_reply)
+    if (sendButtons) {
+        try {
+            const payload = { text: menuText, footer: BOT_NAME, buttons };
+            if (zarfImage) payload.image = zarfImage;
+            return await sendButtons(sock, remoteJid, payload, { quoted: msg });
+        } catch (e) {
+            console.error('❌ [menu] sendButtons failed:', e.message);
+        }
+    }
+
+    // 🔧 محاولة 2: sendInteractiveMessage (native flow — احتياطي)
     if (sendInteractiveMessage) {
         try {
             const payload = zarfImage
@@ -66,7 +83,7 @@ module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '')
         }
     }
 
-    // 🔧 fallback: نص + صورة لو الأزرار غير مدعومة
+    // 🔧 محاولة 3: fallback نصي + صورة (لو الأزرار غير مدعومة كلياً)
     const fallbackText = menuText + '\n\n_📂 Sections: .sections_';
     if (zarfImage) {
         try {

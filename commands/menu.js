@@ -59,6 +59,7 @@ function getSessionMem(sessionId = 'default') {
         dir,
         files,
         groupCache: new Map(),
+        punishing: new Set(),
         warnings: readJson(files.warnings, {}),
         vip: readJson(files.vip, []),
         can: readJson(files.can, []),
@@ -589,17 +590,24 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner,
         });
         const botIsAdmin = bot?.admin === 'admin' || bot?.admin === 'superadmin';
         const targetId = sender?.id || senderJid;
+        const lockKey = `${jid}_${senderNum}`;
 
         if (badContact) {
             // 1) حذف جهة الاتصال أولاً على الفور
             await sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
+
+            // منع تكرار القفل وإرسال العقوبة والطرد أكثر من مرة لنفس الشخص
+            if (mem.punishing.has(lockKey)) return true;
+            mem.punishing.add(lockKey);
+            setTimeout(() => mem.punishing.delete(lockKey), 15000);
+
             // 2) قفل الجروب
             if (botIsAdmin) {
                 await sock.groupSettingUpdate(jid, 'announcement').catch(() => {});
             }
-            // 3) إرسال العقوبة (رسالة + فيديو) — ننتظر حتى تُرسل بالكامل
+            // 3) إرسال العقوبة (رسالة + فيديو) مرة واحدة فقط
             await sendPunishment(mem, sock, jid, targetId);
-            // 4) الطرد بعد إرسال العقوبة
+            // 4) الطرد على الفور بعد إرسال العقوبة
             if (botIsAdmin && targetId) {
                 await sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {});
             }
@@ -609,6 +617,11 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner,
         if (badLink) {
             // حذف الرابط فوراً
             const deleteTask = sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
+
+            if (mem.punishing.has(lockKey)) {
+                await deleteTask;
+                return true;
+            }
 
             const warnings = mem.warnings;
             const key = `${jid}_${senderNum}`;
@@ -623,12 +636,14 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner,
                     mentions: [targetId]
                 }).catch(() => {});
             } else {
+                mem.punishing.add(lockKey);
+                setTimeout(() => mem.punishing.delete(lockKey), 15000);
                 delete warnings[key];
                 saveWarnings(mem, warnings);
                 await deleteTask;
-                // إرسال العقوبة (رسالة + فيديو) — ننتظر حتى تُرسل بالكامل
+                // إرسال العقوبة (رسالة + فيديو) مرة واحدة فقط
                 await sendPunishment(mem, sock, jid, targetId);
-                // الطرد بعد إرسال العقوبة
+                // الطرد على الفور بعد إرسال العقوبة
                 if (botIsAdmin && targetId) {
                     await sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {});
                 }

@@ -1,36 +1,31 @@
-const fs = require('fs');
-const path = require('path');
-const { sendButtons } = require('gifted-btns');
+const { sendInteractiveMessage } = require('gifted-btns');
 
 const BOT_NAME = '⏤͟͟͞͞𝑽𝑬𝑵𝑨𝑹↯⃝❄️';
-const ZAKH = '⎈━━═☾• ❮❄️❯ •☽═━━⎈';
 
-function getZarfImage() {
-    const paths = [
-        path.join(__dirname, '../zarf.jpg'),
-        path.join(__dirname, '../MyBot/zarf.jpg'),
-        '/storage/emulated/0/MyBot/zarf.jpg',
-        path.join(process.cwd(), 'zarf.jpg')
-    ];
-    for (const p of paths) if (fs.existsSync(p)) return p;
-    return null;
-}
+module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '') => {
+    const linkedOwner = ownerNum || (sock.user?.id || '').split(':')[0].split('@')[0] || 'Unknown';
 
-module.exports = async (sock, msg, jid, isOwner) => {
-    const payload = {
-        text:
-            `${ZAKH}\n${BOT_NAME}\n\n` +
-            `_『 ${isOwner ? 'OWNER 👑' : 'ADMIN ❄️'} 』_\n\n` +
-            `_Welcome to the VENAR Control System._\n` +
-            `_Tap the button below to access the sections._\n\n${ZAKH}`,
+    const buttons = [{
+        name: 'single_select',
+        buttonParamsJson: JSON.stringify({
+            title: '❄️ VENAR MENU',
+            sections: [{
+                title: 'Main Sections',
+                rows: [
+                    { header: 'Protection', title: '🛡️ Protection Panel', description: 'Anti-Link, Anti-Contact, VIP & Admin Trust', id: '.sections' }
+                ]
+            }]
+        })
+    }];
+
+    return sendInteractiveMessage(sock, remoteJid, {
+        text: formatMsg(
+            `_『 ❄️ VENAR BOT MENU 』_\n\n` +
+            `👑 _OWNER:_ *+${linkedOwner}*\n` +
+            `⚡ _STATUS:_ *Online 🟢*\n\n` +
+            `_Select a section from the menu below._`
+        ),
         footer: BOT_NAME,
-        buttons: [
-            { id: '.sections', text: '📂 Sections' }
-        ]
-    };
-
-    const imgPath = getZarfImage();
-    if (imgPath) payload.image = { buffer: fs.readFileSync(imgPath) };
-
-    return sendButtons(sock, jid, payload, { quoted: msg });
+        interactiveButtons: buttons
+    }, { quoted: msg });
 };

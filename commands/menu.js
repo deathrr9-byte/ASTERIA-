@@ -14,9 +14,11 @@ try {
 const BOT_NAME = '⏤͟͟͞͞𝑽𝑬𝑵𝑨𝑹↯⃝❄️';
 
 let zarfCache = null;
+let zarfPathCache = null;
 let zarfChecked = false;
+
 function getZarfImage() {
-    if (zarfChecked) return zarfCache;
+    if (zarfChecked) return { buffer: zarfCache, filePath: zarfPathCache };
     zarfChecked = true;
     const paths = [
         path.join(__dirname, '../zarf.jpg'),
@@ -28,10 +30,14 @@ function getZarfImage() {
     ];
     for (const p of paths) {
         if (fs.existsSync(p)) {
-            try { zarfCache = fs.readFileSync(p); return zarfCache; } catch {}
+            try {
+                zarfPathCache = p;
+                zarfCache = fs.readFileSync(p);
+                return { buffer: zarfCache, filePath: zarfPathCache };
+            } catch {}
         }
     }
-    return null;
+    return { buffer: null, filePath: null };
 }
 
 module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '') => {
@@ -52,10 +58,10 @@ module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '')
         })
     }];
 
-    const zarfImage = getZarfImage();
+    const { buffer: zarfImage, filePath: zarfPath } = getZarfImage();
 
-    // 1️⃣ المحاولة الأولى: صورة + زر تفاعلي (باستخدام text بدلاً من caption)
     if (sendInteractiveMessage) {
+        // 1️⃣ المحاولة الأولى: الصورة (Buffer) + الزر التفاعلي
         if (zarfImage) {
             try {
                 return await sendInteractiveMessage(sock, remoteJid, {
@@ -65,23 +71,24 @@ module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '')
                     interactiveButtons: buttons
                 }, { quoted: msg });
             } catch (e) {
-                console.error('❌ [menu] Image+Buttons failed:', e.message);
+                console.error('❌ [menu] Image Buffer + Buttons failed:', e.message);
             }
-        }
 
-        // 2️⃣ المحاولة الثانية: نص + زر تفاعلي (إذا رفضت المكتبة الصورة)
-        try {
-            return await sendInteractiveMessage(sock, remoteJid, {
-                text: menuText,
-                footer: BOT_NAME,
-                interactiveButtons: buttons
-            }, { quoted: msg });
-        } catch (e) {
-            console.error('❌ [menu] Text+Buttons failed:', e.message);
+            // 2️⃣ المحاولة الثانية: الصورة (مسار الملف) + الزر التفاعلي
+            try {
+                return await sendInteractiveMessage(sock, remoteJid, {
+                    image: { url: zarfPath },
+                    text: menuText,
+                    footer: BOT_NAME,
+                    interactiveButtons: buttons
+                }, { quoted: msg });
+            } catch (e) {
+                console.error('❌ [menu] Image Path + Buttons failed:', e.message);
+            }
         }
     }
 
-    // 3️⃣ الاحتياط الأخير: صورة + نص بدون زر
+    // 3️⃣ الاحتياط الأخير: الصورة + النص
     const fallbackText = menuText + '\n\n_📂 Sections: .sections_';
     if (zarfImage) {
         try {

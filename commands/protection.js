@@ -88,23 +88,48 @@ async function getFastGroupMetadata(sock, jid, forceRefresh = false) {
 
 const contentOf = (msg) => normalizeMessageContent(msg.message) || msg.message || {};
 
-function extractTargetNumber(msg, remoteJid, args) {
+// استخراج جميع المعرّفات الممكنة للشخص (رقمه + LID الخاص به) لضمان الإضافة والحذف الدقيق
+async function resolveTargetIdentifiers(sock, msg, remoteJid, args) {
     const c = contentOf(msg);
     const ctx = c.extendedTextMessage?.contextInfo;
+    let rawNum = null;
+
     if (ctx?.mentionedJid?.length) {
-        return ctx.mentionedJid[0].split('@')[0].split(':')[0];
-    }
-    if (ctx?.participant) {
-        return ctx.participant.split('@')[0].split(':')[0];
-    }
-    if (!remoteJid.endsWith('@g.us')) {
-        return remoteJid.split('@')[0].split(':')[0];
-    }
-    if (args[0]) {
+        rawNum = ctx.mentionedJid[0].split('@')[0].split(':')[0];
+    } else if (ctx?.participantAlt) {
+        rawNum = ctx.participantAlt.split('@')[0].split(':')[0];
+    } else if (ctx?.participant) {
+        rawNum = ctx.participant.split('@')[0].split(':')[0];
+    } else if (!remoteJid.endsWith('@g.us')) {
+        rawNum = remoteJid.split('@')[0].split(':')[0];
+    } else if (args[0]) {
         const num = args[0].replace(/\D/g, '');
-        if (num.length >= 8) return num;
+        if (num.length >= 6) rawNum = num;
     }
-    return null;
+
+    if (!rawNum) return null;
+
+    let primary = rawNum;
+    const aliases = new Set([rawNum]);
+
+    if (remoteJid.endsWith('@g.us')) {
+        try {
+            const meta = await getFastGroupMetadata(sock, remoteJid);
+            const p = meta.participants.find(x => {
+                const pId = (x.id || '').split('@')[0].split(':')[0];
+                const pLid = (x.lid || '').split('@')[0].split(':')[0];
+                return pId === rawNum || (pLid && pLid === rawNum);
+            });
+            if (p) {
+                const pId = (p.id || '').split('@')[0].split(':')[0];
+                const pLid = (p.lid || '').split('@')[0].split(':')[0];
+                if (pId) { primary = pId; aliases.add(pId); }
+                if (pLid) { aliases.add(pLid); }
+            }
+        } catch {}
+    }
+
+    return { primary, aliases: Array.from(aliases) };
 }
 
 async function sendWithBotProfile(sock, jid, msg, text, mentions = [], ownerNum = '') {
@@ -232,19 +257,21 @@ module.exports = async (
 
     if (command === 'add') {
         if (!isOwner) return;
-        const target = extractTargetNumber(msg, jid, args);
-        if (!target) {
+        const resolved = await resolveTargetIdentifiers(sock, msg, jid, args);
+        if (!resolved) {
             return sock.sendMessage(jid, { text: decorated('_⚠️ منشن الشخص أو رد على رسالته أو اكتب .add في الخاص لإضافته للقائمة المميزة._') }, { quoted: msg });
         }
         const list = getVipList();
-        if (!list.includes(target)) {
-            list.push(target);
+        const exists = list.some(n => resolved.aliases.includes(n));
+        if (!exists) {
+            list.push(resolved.primary);
             saveVipList(list);
         }
-        const index = list.indexOf(target) + 1;
+        const savedNum = list.find(n => resolved.aliases.includes(n)) || resolved.primary;
+        const index = list.indexOf(savedNum) + 1;
         return sock.sendMessage(jid, {
-            text: decorated(`_⭐ تم إضافة @${target} إلى القائمة المميزة بنجاح._\n_🔢 رقمه في القائمة:_ *${index}*`),
-            mentions: [`${target}@s.whatsapp.net`]
+            text: decorated(`_⭐ تم إضافة @${savedNum} إلى القائمة المميزة بنجاح._\n_🔢 رقمه في القائمة:_ *${index}*`),
+            mentions: [`${savedNum}@s.whatsapp.net`]
         }, { quoted: msg });
     }
 
@@ -265,37 +292,52 @@ module.exports = async (
     if (command === 'remove') {
         if (!isOwner) return;
         const list = getVipList();
-        let target = null;
+        if (list.length === 0) {
+            return sock.sendMessage(jid, { text: decorated('_📋 القائمة المميزة فارغة بالفعل._') }, { quoted: msg });
+        }
+
+        // 1) الحذف برقم الشخص في القائمة مثل: .remove 1
         if (args[0] && /^\d+$/.test(args[0]) && Number(args[0]) >= 1 && Number(args[0]) <= list.length) {
-            target = list[Number(args[0]) - 1];
-        } else {
-            target = extractTargetNumber(msg, jid, args);
+            const removedNum = list[Number(args[0]) - 1];
+            const updated = list.filter((_, idx) => idx !== Number(args[0]) - 1);
+            saveVipList(updated);
+            return sock.sendMessage(jid, {
+                text: decorated(`_🗑️ تم حذف @${removedNum} من القائمة المميزة بنجاح، ولم يعد يملك صلاحيات البوت._`),
+                mentions: [`${removedNum}@s.whatsapp.net`]
+            }, { quoted: msg });
         }
-        if (!target || !list.includes(target)) {
-            return sock.sendMessage(jid, { text: decorated('_⚠️ الشخص غير موجود في القائمة المميزة. استخدم الرقم في القائمة (مثال: .remove 1) أو المنشن أو الرد أو الخاص._') }, { quoted: msg });
+
+        // 2) الحذف بالمنشن أو الرد أو الخاص أو الرقم المباشر
+        const resolved = await resolveTargetIdentifiers(sock, msg, jid, args);
+        if (!resolved || !list.some(n => resolved.aliases.includes(n))) {
+            return sock.sendMessage(jid, { text: decorated('_⚠️ الشخص غير موجود في القائمة المميزة. اكتب رقم ترتيبه (مثال: .remove 1) أو منشنه أو رد على رسالته أو اكتبها في الخاص._') }, { quoted: msg });
         }
-        saveVipList(list.filter(n => n !== target));
+
+        const removedNum = list.find(n => resolved.aliases.includes(n));
+        saveVipList(list.filter(n => !resolved.aliases.includes(n)));
         return sock.sendMessage(jid, {
-            text: decorated(`_🗑️ تم حذف @${target} من القائمة المميزة بنجاح، ولم يعد يملك صلاحيات البوت._`),
-            mentions: [`${target}@s.whatsapp.net`]
+            text: decorated(`_🗑️ تم حذف @${removedNum} من القائمة المميزة بنجاح، ولم يعد يملك صلاحيات البوت._`),
+            mentions: [`${removedNum}@s.whatsapp.net`]
         }, { quoted: msg });
     }
 
     if (command === 'can') {
         if (!isOwner) return;
-        const target = extractTargetNumber(msg, jid, args);
-        if (!target) {
+        const resolved = await resolveTargetIdentifiers(sock, msg, jid, args);
+        if (!resolved) {
             return sock.sendMessage(jid, { text: decorated('_⚠️ منشن الشخص أو رد على رسالته أو اكتب .can في الخاص لمنحه صلاحية رفع وسحب الإشراف._') }, { quoted: msg });
         }
         const list = getCanList();
-        if (!list.includes(target)) {
-            list.push(target);
+        const exists = list.some(n => resolved.aliases.includes(n));
+        if (!exists) {
+            list.push(resolved.primary);
             saveCanList(list);
         }
-        const index = list.indexOf(target) + 1;
+        const savedNum = list.find(n => resolved.aliases.includes(n)) || resolved.primary;
+        const index = list.indexOf(savedNum) + 1;
         return sock.sendMessage(jid, {
-            text: decorated(`_🛡️ تم منح @${target} صلاحية رفع وسحب الإشراف بنجاح._\n_🔢 رقمه في القائمة:_ *${index}*`),
-            mentions: [`${target}@s.whatsapp.net`]
+            text: decorated(`_🛡️ تم منح @${savedNum} صلاحية رفع وسحب الإشراف بنجاح._\n_🔢 رقمه في القائمة:_ *${index}*`),
+            mentions: [`${savedNum}@s.whatsapp.net`]
         }, { quoted: msg });
     }
 
@@ -316,19 +358,32 @@ module.exports = async (
     if (command === 'remove2') {
         if (!isOwner) return;
         const list = getCanList();
-        let target = null;
+        if (list.length === 0) {
+            return sock.sendMessage(jid, { text: decorated('_📋 قائمة المصرح لهم برفع وسحب الإشراف فارغة بالفعل._') }, { quoted: msg });
+        }
+
+        // 1) الحذف برقم الشخص في القائمة مثل: .remove2 1
         if (args[0] && /^\d+$/.test(args[0]) && Number(args[0]) >= 1 && Number(args[0]) <= list.length) {
-            target = list[Number(args[0]) - 1];
-        } else {
-            target = extractTargetNumber(msg, jid, args);
+            const removedNum = list[Number(args[0]) - 1];
+            const updated = list.filter((_, idx) => idx !== Number(args[0]) - 1);
+            saveCanList(updated);
+            return sock.sendMessage(jid, {
+                text: decorated(`_🗑️ تم حذف @${removedNum} من قائمة صلاحية الإشراف بنجاح، ولم يعد مصرحاً له برفع أو سحب الإشراف._`),
+                mentions: [`${removedNum}@s.whatsapp.net`]
+            }, { quoted: msg });
         }
-        if (!target || !list.includes(target)) {
-            return sock.sendMessage(jid, { text: decorated('_⚠️ الشخص غير موجود في قائمة صلاحية الإشراف. استخدم الرقم في القائمة (مثال: .remove2 1) أو المنشن أو الرد أو الخاص._') }, { quoted: msg });
+
+        // 2) الحذف بالمنشن أو الرد أو الخاص أو الرقم المباشر
+        const resolved = await resolveTargetIdentifiers(sock, msg, jid, args);
+        if (!resolved || !list.some(n => resolved.aliases.includes(n))) {
+            return sock.sendMessage(jid, { text: decorated('_⚠️ الشخص غير موجود في قائمة صلاحية الإشراف. اكتب رقم ترتيبه (مثال: .remove2 1) أو منشنه أو رد على رسالته أو اكتبها في الخاص._') }, { quoted: msg });
         }
-        saveCanList(list.filter(n => n !== target));
+
+        const removedNum = list.find(n => resolved.aliases.includes(n));
+        saveCanList(list.filter(n => !resolved.aliases.includes(n)));
         return sock.sendMessage(jid, {
-            text: decorated(`_🗑️ تم حذف @${target} من قائمة صلاحية الإشراف بنجاح، ولم يعد مصرحاً له برفع أو سحب الإشراف._`),
-            mentions: [`${target}@s.whatsapp.net`]
+            text: decorated(`_🗑️ تم حذف @${removedNum} من قائمة صلاحية الإشراف بنجاح، ولم يعد مصرحاً له برفع أو سحب الإشراف._`),
+            mentions: [`${removedNum}@s.whatsapp.net`]
         }, { quoted: msg });
     }
 
@@ -391,9 +446,27 @@ module.exports = async (
     }
 };
 
-module.exports.isVipUser = (phoneNum) => {
-    if (!phoneNum) return false;
-    return getVipList().includes(phoneNum);
+module.exports.isVipUser = async (sock, remoteJid, phoneNum, altNum = '') => {
+    const list = getVipList();
+    if (!list.length) return false;
+    if ((phoneNum && list.includes(phoneNum)) || (altNum && list.includes(altNum))) return true;
+
+    if (remoteJid && remoteJid.endsWith('@g.us')) {
+        try {
+            const meta = await getFastGroupMetadata(sock, remoteJid);
+            const p = meta.participants.find(x => {
+                const pId = (x.id || '').split('@')[0].split(':')[0];
+                const pLid = (x.lid || '').split('@')[0].split(':')[0];
+                return pId === phoneNum || pId === altNum || (pLid && (pLid === phoneNum || pLid === altNum));
+            });
+            if (p) {
+                const pId = (p.id || '').split('@')[0].split(':')[0];
+                const pLid = (p.lid || '').split('@')[0].split(':')[0];
+                if ((pId && list.includes(pId)) || (pLid && list.includes(pLid))) return true;
+            }
+        } catch {}
+    }
+    return false;
 };
 
 module.exports.handleAdminProtection = async (sock, update, ownerPhone = '') => {
@@ -411,9 +484,22 @@ module.exports.handleAdminProtection = async (sock, update, ownerPhone = '') => 
         const botLidNum = (sock.user?.lid || '').split(':')[0].split('@')[0];
 
         if (authorNum === botIdNum || authorNum === botLidNum || (ownerPhone && authorNum === ownerPhone)) return;
-        if (getCanList().includes(authorNum)) return;
 
         const metadata = await getFastGroupMetadata(sock, jid, true);
+        const canList = getCanList();
+
+        // التحقق من وجود الفاعل في قائمة (.can) سواء برقمه أو LID
+        const authorParticipant = metadata.participants.find(x => {
+            const pId = (x.id || '').split('@')[0].split(':')[0];
+            const pLid = (x.lid || '').split('@')[0].split(':')[0];
+            return pId === authorNum || (pLid && pLid === authorNum);
+        });
+        const authorIds = [authorNum];
+        if (authorParticipant?.id) authorIds.push(authorParticipant.id.split('@')[0].split(':')[0]);
+        if (authorParticipant?.lid) authorIds.push(authorParticipant.lid.split('@')[0].split(':')[0]);
+
+        if (authorIds.some(id => canList.includes(id))) return;
+
         const bot = metadata.participants.find(x => {
             const pNum = (x.id || '').split(':')[0].split('@')[0];
             const pLid = (x.lid || '').split(':')[0].split('@')[0];

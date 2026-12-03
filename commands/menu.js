@@ -8,6 +8,13 @@ module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '')
     const linkedOwner = ownerNum || (sock.user?.id || '').split(':')[0].split('@')[0] || '';
     const zarfPath = path.join(__dirname, '../zarf.jpg');
 
+    const menuText = formatMsg(
+        `_『 OWNER 👑 』_\n` +
+        (linkedOwner ? `_+${linkedOwner}_\n\n` : '\n') +
+        `_Welcome to the VENAR Control System._\n` +
+        `_Tap the button below to access the sections._`
+    );
+
     const buttons = [{
         name: 'quick_reply',
         buttonParamsJson: JSON.stringify({
@@ -17,12 +24,8 @@ module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '')
     }];
 
     const payload = {
-        text: formatMsg(
-            `_『 OWNER 👑 』_\n` +
-            (linkedOwner ? `_+${linkedOwner}_\n\n` : '\n') +
-            `_Welcome to the VENAR Control System._\n` +
-            `_Tap the button below to access the sections._`
-        ),
+        caption: menuText,
+        text: menuText,
         footer: BOT_NAME,
         interactiveButtons: buttons
     };

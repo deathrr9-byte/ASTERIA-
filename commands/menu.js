@@ -1,16 +1,42 @@
 const fs = require('fs');
 const path = require('path');
-const { sendInteractiveMessage } = require('gifted-btns');
+
+// 🔧 نفس الـ fallback
+let sendInteractiveMessage;
+try { ({ sendInteractiveMessage } = require('gifted-btns')); }
+catch {
+    sendInteractiveMessage = async () => {
+        throw new Error('gifted-btns not installed');
+    };
+}
 
 const BOT_NAME = '⏤͟͟͞͞𝑽𝑬𝑵𝑨𝑹↯⃝❄️';
 
+// 🚀 Cache لصورة zarf — يُقرأ من القرص مرة واحدة فقط
+let menuImageCache = null;
+let menuImageChecked = false;
+
+function getZarfImage() {
+    if (menuImageChecked) return menuImageCache;
+    menuImageChecked = true;
+    const paths = [
+        path.join(__dirname, '../zarf.jpg'),
+        path.join(__dirname, '../zarf.png'),
+        path.join(__dirname, '../zarf.jpeg'),
+        path.join(process.cwd(), 'zarf.jpg'),
+        path.join(process.cwd(), 'zarf.png'),
+        path.join(process.cwd(), 'zarf.jpeg')
+    ];
+    for (const p of paths) {
+        if (fs.existsSync(p)) {
+            try { menuImageCache = fs.readFileSync(p); return menuImageCache; } catch {}
+        }
+    }
+    return null;
+}
+
 module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '') => {
     const linkedOwner = ownerNum || (sock.user?.id || '').split(':')[0].split('@')[0] || '';
-    const possiblePaths = [
-        path.join(__dirname, '../zarf.jpg'),
-        path.join(process.cwd(), 'zarf.jpg')
-    ];
-    const zarfPath = possiblePaths.find(p => fs.existsSync(p));
 
     const menuText = formatMsg(
         `_『 OWNER 👑 』_\n` +
@@ -27,9 +53,11 @@ module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '')
         })
     }];
 
-    const payload = zarfPath
+    const zarfImage = getZarfImage();
+
+    const payload = zarfImage
         ? {
-            image: fs.readFileSync(zarfPath),
+            image: zarfImage,
             caption: menuText,
             footer: BOT_NAME,
             interactiveButtons: buttons
@@ -40,5 +68,20 @@ module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '')
             interactiveButtons: buttons
         };
 
-    return sendInteractiveMessage(sock, remoteJid, payload, { quoted: msg });
+    try {
+        return await sendInteractiveMessage(sock, remoteJid, payload, { quoted: msg });
+    } catch (e) {
+        // 🔧 fallback: لو الأزرار غير مدعومة، أرسل نصاً مع تلميح
+        console.error('❌ [menu] sendInteractiveMessage failed:', e.message);
+        const fallbackText = menuText + '\n\n_📂 Sections: .sections_';
+        if (zarfImage) {
+            return sock.sendMessage(remoteJid, {
+                image: zarfImage,
+                caption: fallbackText
+            }, { quoted: msg }).catch(() => {
+                return sock.sendMessage(remoteJid, { text: fallbackText }, { quoted: msg }).catch(() => {});
+            });
+        }
+        return sock.sendMessage(remoteJid, { text: fallbackText }, { quoted: msg }).catch(() => {});
+    }
 };

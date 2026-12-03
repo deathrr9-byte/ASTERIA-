@@ -8,8 +8,10 @@ const protectionCommand = require('./commands/protection');
 const BOT_NAME = "⏤͟͟͞͞𝑽𝑬𝑵𝑨𝑹↯⃝❄️";
 const ZAKH = "⎈━━═☾• ❮❄️❯ •☽═━━⎈";
 
+// تنسيق الرسائل بالخط الشفاف (الاقتباس)
 function formatMsg(text) {
-    return `${ZAKH}\n${BOT_NAME}\n\n${text}\n\n${ZAKH}`;
+    const full = `${ZAKH}\n${BOT_NAME}\n\n${text}\n\n${ZAKH}`;
+    return full.split('\n').map(line => `> ${line}`).join('\n');
 }
 
 const dataDir = path.join(__dirname, 'data');
@@ -58,6 +60,15 @@ function loadCommands() {
 loadCommands();
 
 function attachHandlers(sock, ownerPhone = '') {
+    const startTime = Math.floor(Date.now() / 1000);
+
+    // حماية رفع وسحب الإشراف التلقائية
+    sock.ev.on('group-participants.update', async (update) => {
+        if (typeof protectionCommand.handleAdminProtection === 'function') {
+            await protectionCommand.handleAdminProtection(sock, update, ownerPhone);
+        }
+    });
+
     sock.ev.on('messages.upsert', async (m) => {
         if (m.type !== 'notify') return;
 
@@ -65,20 +76,29 @@ function attachHandlers(sock, ownerPhone = '') {
             if (!msg.message) continue;
 
             const remoteJid = msg.key.remoteJid;
+            if (!remoteJid || remoteJid === 'status@broadcast') continue;
+
+            // منع البوت من الرد على رسائله الخاصة أو الرسائل القديمة عند إعادة التشغيل
+            const msgId = msg.key.id || '';
+            if (msgId.startsWith('BAE5') || msgId.startsWith('3EB0')) continue;
+            const msgTime = Number(msg.messageTimestamp || 0);
+            if (msgTime && msgTime < startTime - 15) continue;
+
             const senderJid = jidNormalizedUser(msg.key.participant || remoteJid);
             const isFromMe = msg.key.fromMe;
             const access = getAccess();
             const senderNumber = senderJid.split('@')[0].split(':')[0];
-            const ownerNum = ownerPhone || access.owner;
+            const botNumber = (sock.user?.id || '').split(':')[0].split('@')[0];
+            const ownerNum = ownerPhone || access.owner || botNumber;
             const isOwner = isFromMe || (ownerNum !== '' && senderNumber === ownerNum);
 
-            // 1) الحماية التلقائية للروابط وجهات الاتصال (تعمل بسرعة مع الكاش)
+            // 1) الحماية التلقائية للروابط وجهات الاتصال
             if (remoteJid.endsWith('@g.us') && typeof protectionCommand.handleAutoProtection === 'function') {
                 const wasDeleted = await protectionCommand.handleAutoProtection(sock, msg, remoteJid, senderJid, isOwner);
                 if (wasDeleted) continue;
             }
 
-            // 2) استخراج النص أو زر القائمة أولاً قبل أي طلب لبيانات الجروب
+            // 2) استخراج النص أو زر القائمة
             const nativeParams = msg.message.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson;
             let nativeButtonId = '';
             if (nativeParams) {
@@ -104,14 +124,17 @@ function attachHandlers(sock, ownerPhone = '') {
             const text = rawText.trim();
             if (!text) continue;
 
-            // تجاهل فوري لأي رسالة عادية ليست أمراً
             const isCommand = text.startsWith('.');
             const cleanText = isCommand ? text.slice(1).trim() : (buttonId ? buttonId.replace(/^\./, '').trim() : '');
             if (!cleanText) continue;
 
-            // 3) التحقق من الإشراف فقط إذا لم يكن المالك وكان الوضع ALL
+            // 3) التحقق من القائمة المميزة (VIP) أو الإشراف
+            const isVip = typeof protectionCommand.isVipUser === 'function'
+                ? protectionCommand.isVipUser(senderNumber)
+                : false;
+
             let isAdmin = false;
-            if (!isOwner && access.mode === 'all' && remoteJid.endsWith('@g.us')) {
+            if (!isOwner && !isVip && access.mode === 'all' && remoteJid.endsWith('@g.us')) {
                 try {
                     const metadata = await sock.groupMetadata(remoteJid);
                     const participant = metadata.participants.find(
@@ -121,26 +144,27 @@ function attachHandlers(sock, ownerPhone = '') {
                 } catch {}
             }
 
-            const canManage = isOwner || (access.mode === 'all' && isAdmin);
+            const canManage = isOwner || isVip || (access.mode === 'all' && isAdmin);
             if (!canManage) continue;
 
             const args = cleanText.split(/\s+/);
             const command = args.shift().toLowerCase();
 
             if (command === 'menu' || command === 'اوامر' || command === 'أوامر') {
-                await menuCommand(sock, msg, remoteJid, isOwner, formatMsg);
+                await menuCommand(sock, msg, remoteJid, isOwner, formatMsg, ownerNum);
                 continue;
             }
 
             const protectionCmds = [
                 'sections', 'اقسام', 'أقسام', 'sec_protection', 'حماية', 'الحماية',
-                'on', 'off', 'all', 'self', 'mes', 'ved'
+                'on', 'off', 'all', 'self', 'mes', 'ved',
+                'add', 'see', 'can', 'see2'
             ];
 
             if (protectionCmds.includes(command)) {
                 await protectionCommand(
                     sock, msg, command, args, remoteJid, senderJid, isOwner,
-                    formatMsg, getAccess, saveAccess, getProtection, saveProtection, isAdmin
+                    formatMsg, getAccess, saveAccess, getProtection, saveProtection, isAdmin, isVip, ownerNum
                 );
                 continue;
             }
@@ -150,7 +174,7 @@ function attachHandlers(sock, ownerPhone = '') {
                 try {
                     await cmdObj.execute({
                         sock, msg, from: remoteJid, sender: senderJid,
-                        args, text: cleanText, isOwner, isAdmin, canManage
+                        args, text: cleanText, isOwner, isAdmin, isVip, canManage
                     });
                 } catch (err) {
                     console.error(`❌ Error in ${command}:`, err.message);

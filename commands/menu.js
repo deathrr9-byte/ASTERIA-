@@ -1,15 +1,12 @@
 const fs = require('fs');
 const path = require('path');
 
-// 🔧 استيراد sendButtons (الصحيحة لـ quick_reply) و sendInteractiveMessage (احتياطي)
-let sendButtons = null;
+// 🔧 sendInteractiveMessage فقط (الطريقة المؤكدة للعمل)
 let sendInteractiveMessage = null;
 try {
-    const gifted = require('gifted-btns');
-    sendButtons = gifted.sendButtons || null;
-    sendInteractiveMessage = gifted.sendInteractiveMessage || null;
-    if (!sendButtons && !sendInteractiveMessage) {
-        console.warn('⚠️ [menu] gifted-btns exports missing');
+    ({ sendInteractiveMessage } = require('gifted-btns'));
+    if (!sendInteractiveMessage) {
+        console.warn('⚠️ [menu] gifted-btns has no sendInteractiveMessage export');
     }
 } catch (e) {
     console.warn('⚠️ [menu] gifted-btns not installed — using text fallback');
@@ -50,53 +47,30 @@ module.exports = async (sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '')
         `_Tap the button below to access the sections._`
     );
 
+    // 🔧 الشكل الصحيح: quick_reply عبر interactiveButtons
+    const buttons = [{
+        name: 'quick_reply',
+        buttonParamsJson: JSON.stringify({
+            display_text: '📂 Sections ↪',
+            id: '.sections'
+        })
+    }];
+
     const zarfImage = getZarfImage();
 
-    // 1️⃣ المحاولة الأولى: sendButtons (الصحيحة لـ quick_reply)
-    if (sendButtons) {
-        try {
-            const payload = {
-                text: menuText,
-                footer: BOT_NAME,
-                buttons: [
-                    { id: '.sections', text: '📂 Sections ↪' }  // الشكل المبسط المدعوم
-                ]
-            };
-            if (zarfImage) payload.image = zarfImage;
-            return await sendButtons(sock, remoteJid, payload, { quoted: msg });
-        } catch (e) {
-            console.error('❌ [menu] sendButtons failed:', e.message);
-        }
-    }
-
-    // 2️⃣ محاولة احتياطية: sendInteractiveMessage
+    // 1️⃣ الطريقة الأساسية: sendInteractiveMessage (المؤكدة)
     if (sendInteractiveMessage) {
         try {
             const payload = zarfImage
-                ? {
-                    image: zarfImage,
-                    caption: menuText,
-                    footer: BOT_NAME,
-                    interactiveButtons: [{
-                        name: 'quick_reply',
-                        buttonParamsJson: JSON.stringify({ display_text: '📂 Sections ↪', id: '.sections' })
-                    }]
-                }
-                : {
-                    text: menuText,
-                    footer: BOT_NAME,
-                    interactiveButtons: [{
-                        name: 'quick_reply',
-                        buttonParamsJson: JSON.stringify({ display_text: '📂 Sections ↪', id: '.sections' })
-                    }]
-                };
+                ? { image: zarfImage, caption: menuText, footer: BOT_NAME, interactiveButtons: buttons }
+                : { text: menuText, footer: BOT_NAME, interactiveButtons: buttons };
             return await sendInteractiveMessage(sock, remoteJid, payload, { quoted: msg });
         } catch (e) {
             console.error('❌ [menu] sendInteractiveMessage failed:', e.message);
         }
     }
 
-    // 3️⃣ الاحتياط الأخير: نص + صورة
+    // 2️⃣ الاحتياط الأخير: نص + صورة
     const fallbackText = menuText + '\n\n_📂 Sections: .sections_';
     if (zarfImage) {
         try {

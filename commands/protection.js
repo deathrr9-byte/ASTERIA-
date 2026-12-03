@@ -5,276 +5,134 @@ const { exec } = require('child_process');
 const { promisify } = require('util');
 const execAsync = promisify(exec);
 
-// 🔧 حماية ضد فشل الاستيراد — fallback من gifted-baileys إلى @whiskeysockets/baileys
 let Baileys;
 try { Baileys = require('gifted-baileys'); }
 catch { Baileys = require('@whiskeysockets/baileys'); }
 const { downloadMediaMessage, normalizeMessageContent, jidNormalizedUser } = Baileys;
 
-// 🔧 نفس الشيء لـ gifted-btns
-let sendInteractiveMessage;
-try { ({ sendInteractiveMessage } = require('gifted-btns')); }
-catch {
-    sendInteractiveMessage = async () => {
-        throw new Error('gifted-btns not installed');
-    };
-}
+let sendInteractiveMessage = null;
+try { ({ sendInteractiveMessage } = require('gifted-btns')); } catch {}
 
 const BOT_NAME = '⏤͟͟͞͞𝑽𝑬𝑵𝑨𝑹↯⃝❄️';
 const ZAKH = '⎈━━═☾• ❮❄️❯ •☽═━━⎈';
-
 const DATA = path.join(__dirname, '../data');
 fs.mkdirSync(DATA, { recursive: true });
 
-// ============================================================
-// 🔒 نظام عزل الجلسات — كل جلسة (accountId) لها حالة منفصلة
-// ============================================================
-const perAccount = new Map();          // accountId -> { warnings, vip, can, videoBuffer, punishmentText, paths, protection }
-const groupCaches = new Map();         // accountId -> Map<jid, { data, time, fetching }>
-const protectionCache = new Map();     // accountId -> { linkProtection, contactProtection }
+// ============ عزل الجلسات ============
+const perAccount = new Map();
+const groupCaches = new Map();
+const protectionCaches = new Map();
 const CACHE_TTL = 10 * 60 * 1000;
 
-function getAccountId(sock, ownerNum = '') {
-    try {
-        const id = sock?.user?.id || '';
-        const pn = id.split(':')[0].split('@')[0];
-        if (pn && /^\d{5,}$/.test(pn)) return pn;
-    } catch {}
+function accountId(sock, ownerNum = '') {
+    const id = (sock?.user?.id || '').split(':')[0].split('@')[0];
+    if (id && /^\d{5,}$/.test(id)) return id;
     if (ownerNum && /^\d{5,}$/.test(ownerNum)) return ownerNum;
     return 'default';
 }
 
-function getGroupCache(accountId) {
-    let c = groupCaches.get(accountId);
-    if (!c) { c = new Map(); groupCaches.set(accountId, c); }
-    return c;
-}
-
-function getAccount(sock, ownerNum = '') {
-    const accountId = getAccountId(sock, ownerNum);
-    let acc = perAccount.get(accountId);
-    if (acc) return acc;
-
-    acc = {
-        accountId,
+function getAcc(sock, ownerNum = '') {
+    const aid = accountId(sock, ownerNum);
+    let a = perAccount.get(aid);
+    if (a) return a;
+    a = {
+        aid,
         paths: {
-            video: path.join(DATA, `saved_video_${accountId}.mp4`),
-            punishment: path.join(DATA, `custom_message_${accountId}.txt`),
-            warnings: path.join(DATA, `warnings_${accountId}.json`),
-            vip: path.join(DATA, `vip_list_${accountId}.json`),
-            can: path.join(DATA, `can_list_${accountId}.json`)
+            video: path.join(DATA, `saved_video_${aid}.mp4`),
+            punish: path.join(DATA, `custom_message_${aid}.txt`),
+            warnings: path.join(DATA, `warnings_${aid}.json`),
+            vip: path.join(DATA, `vip_list_${aid}.json`),
+            can: path.join(DATA, `can_list_${aid}.json`),
+            access: path.join(DATA, `access_${aid}.json`),
+            prot: path.join(DATA, `protection_${aid}.json`)
         },
-        warnings: {},
-        vip: [],
-        can: [],
-        videoBuffer: null,
-        punishmentText: null
+        warnings: {}, vip: [], can: [], videoBuffer: null, punishmentText: null
     };
-
-    // 🔧 Migration: نسخ الملفات المشتركة القديمة للجلسة الأولى فقط (مرة واحدة)
+    // migration من الملفات القديمة (لأول جلسة فقط)
     if (perAccount.size === 0) {
-        const migrate = (oldName, newPath) => {
-            const oldPath = path.join(DATA, oldName);
-            if (fs.existsSync(oldPath) && !fs.existsSync(newPath)) {
-                try { fs.copyFileSync(oldPath, newPath); } catch {}
-            }
+        const mig = (old, neu) => {
+            const op = path.join(DATA, old);
+            if (fs.existsSync(op) && !fs.existsSync(neu)) { try { fs.copyFileSync(op, neu); } catch {} }
         };
-        migrate('saved_video.mp4', acc.paths.video);
-        migrate('custom_message.txt', acc.paths.punishment);
-        migrate('warnings.json', acc.paths.warnings);
-        migrate('vip_list.json', acc.paths.vip);
-        migrate('can_list.json', acc.paths.can);
+        mig('saved_video.mp4', a.paths.video);
+        mig('custom_message.txt', a.paths.punish);
+        mig('warnings.json', a.paths.warnings);
+        mig('vip_list.json', a.paths.vip);
+        mig('can_list.json', a.paths.can);
+        mig('protection.json', a.paths.prot);
     }
-
-    // ضمان وجود الملفات
-    const ensure = (p, def) => {
-        if (!fs.existsSync(p)) { try { fs.writeFileSync(p, def, 'utf8'); } catch {} }
-    };
-    ensure(acc.paths.warnings, '{}');
-    ensure(acc.paths.vip, '[]');
-    ensure(acc.paths.can, '[]');
-
-    // تحميل الذاكرة
-    try { acc.warnings = JSON.parse(fs.readFileSync(acc.paths.warnings, 'utf8')) || {}; } catch { acc.warnings = {}; }
-    try { const v = JSON.parse(fs.readFileSync(acc.paths.vip, 'utf8')); acc.vip = Array.isArray(v) ? v : []; } catch { acc.vip = []; }
-    try { const c = JSON.parse(fs.readFileSync(acc.paths.can, 'utf8')); acc.can = Array.isArray(c) ? c : []; } catch { acc.can = []; }
-
-    if (fs.existsSync(acc.paths.video)) {
-        try { acc.videoBuffer = fs.readFileSync(acc.paths.video); } catch {}
-    }
-    if (fs.existsSync(acc.paths.punishment)) {
-        try { acc.punishmentText = fs.readFileSync(acc.paths.punishment, 'utf8').trim(); } catch {}
-    }
-
-    perAccount.set(accountId, acc);
-    return acc;
+    const ensure = (p, def) => { if (!fs.existsSync(p)) { try { fs.writeFileSync(p, def, 'utf8'); } catch {} } };
+    ensure(a.paths.warnings, '{}');
+    ensure(a.paths.vip, '[]');
+    ensure(a.paths.can, '[]');
+    ensure(a.paths.access, '{"mode":"self"}');
+    ensure(a.paths.prot, '{"linkProtection":false,"contactProtection":false}');
+    try { a.warnings = JSON.parse(fs.readFileSync(a.paths.warnings, 'utf8')) || {}; } catch { a.warnings = {}; }
+    try { const v = JSON.parse(fs.readFileSync(a.paths.vip, 'utf8')); a.vip = Array.isArray(v) ? v : []; } catch { a.vip = []; }
+    try { const c = JSON.parse(fs.readFileSync(a.paths.can, 'utf8')); a.can = Array.isArray(c) ? c : []; } catch { a.can = []; }
+    if (fs.existsSync(a.paths.video)) { try { a.videoBuffer = fs.readFileSync(a.paths.video); } catch {} }
+    if (fs.existsSync(a.paths.punish)) { try { a.punishmentText = fs.readFileSync(a.paths.punish, 'utf8').trim(); } catch {} }
+    perAccount.set(aid, a);
+    return a;
 }
 
-function getVipList(sock, ownerNum = '') { return getAccount(sock, ownerNum).vip; }
-function saveVipList(sock, ownerNum, list) {
-    const acc = getAccount(sock, ownerNum);
-    acc.vip = list;
-    try { fs.writeFileSync(acc.paths.vip, JSON.stringify(list, null, 2), 'utf8'); } catch {}
-}
-
-function getCanList(sock, ownerNum = '') { return getAccount(sock, ownerNum).can; }
-function saveCanList(sock, ownerNum, list) {
-    const acc = getAccount(sock, ownerNum);
-    acc.can = list;
-    try { fs.writeFileSync(acc.paths.can, JSON.stringify(list, null, 2), 'utf8'); } catch {}
-}
-
-function getWarnings(sock, ownerNum = '') { return getAccount(sock, ownerNum).warnings; }
-function saveWarnings(sock, ownerNum, w) {
-    const acc = getAccount(sock, ownerNum);
-    acc.warnings = w;
-    try { fs.writeFileSync(acc.paths.warnings, JSON.stringify(w, null, 2), 'utf8'); } catch {}
-}
-
-function getFastProtection(sock, ownerNum = '') {
-    const accountId = getAccountId(sock, ownerNum);
-    const cached = protectionCache.get(accountId);
-    if (cached) return cached;
-    // Fallback: قراءة من ملف الـ framework (قد يكون مشتركاً إذا كان framework كذلك)
+function getProtection(sock, ownerNum = '') {
+    const aid = accountId(sock, ownerNum);
+    const c = protectionCaches.get(aid);
+    if (c) return c;
     try {
-        const p = JSON.parse(fs.readFileSync(path.join(DATA, 'protection.json'), 'utf8'));
-        return { linkProtection: !!p.linkProtection, contactProtection: !!p.contactProtection };
-    } catch {}
-    return { linkProtection: false, contactProtection: false };
+        const p = JSON.parse(fs.readFileSync(path.join(DATA, `protection_${aid}.json`), 'utf8'));
+        const v = { linkProtection: !!p.linkProtection, contactProtection: !!p.contactProtection };
+        protectionCaches.set(aid, v);
+        return v;
+    } catch { return { linkProtection: false, contactProtection: false }; }
+}
+function saveProtection(sock, ownerNum, p) {
+    const aid = accountId(sock, ownerNum);
+    protectionCaches.set(aid, { linkProtection: !!p.linkProtection, contactProtection: !!p.contactProtection });
+    try { fs.writeFileSync(path.join(DATA, `protection_${aid}.json`), JSON.stringify(protectionCaches.get(aid), null, 2), 'utf8'); } catch {}
+}
+function getAccess(sock, ownerNum = '') {
+    const aid = accountId(sock, ownerNum);
+    try { return JSON.parse(fs.readFileSync(path.join(DATA, `access_${aid}.json`), 'utf8')) || { mode: 'self' }; }
+    catch { return { mode: 'self' }; }
+}
+function saveAccess(sock, ownerNum, acc) {
+    const aid = accountId(sock, ownerNum);
+    try { fs.writeFileSync(path.join(DATA, `access_${aid}.json`), JSON.stringify(acc, null, 2), 'utf8'); } catch {}
 }
 
-// ============================================================
-// 🚀 getFastGroupMetadata — caching لكل جلسة + منع refresh مكرر
-// ============================================================
+function getGroupCache(aid) {
+    let c = groupCaches.get(aid); if (!c) { c = new Map(); groupCaches.set(aid, c); } return c;
+}
 async function getFastGroupMetadata(sock, jid, forceRefresh = false) {
-    const accountId = getAccountId(sock);
-    const cache = getGroupCache(accountId);
-    const cached = cache.get(jid);
-
-    if (!forceRefresh && cached) {
-        // refresh في الخلفية فقط إذا مر نصف الـ TTL ولم يكن هناك طلب جاري
-        if (Date.now() - cached.time > CACHE_TTL / 2 && !cached.fetching) {
-            cached.fetching = true;
-            sock.groupMetadata(jid)
-                .then(d => cache.set(jid, { data: d, time: Date.now(), fetching: false }))
-                .catch(() => { cached.fetching = false; });
+    const aid = accountId(sock);
+    const cache = getGroupCache(aid);
+    const c = cache.get(jid);
+    if (!forceRefresh && c) {
+        if (Date.now() - c.time > CACHE_TTL / 2 && !c.fetching) {
+            c.fetching = true;
+            sock.groupMetadata(jid).then(d => cache.set(jid, { data: d, time: Date.now(), fetching: false })).catch(() => { c.fetching = false; });
         }
-        return cached.data;
+        return c.data;
     }
-
     const data = await sock.groupMetadata(jid);
     cache.set(jid, { data, time: Date.now(), fetching: false });
     return data;
 }
 
-// ============================================================
-// 🛠️ Helpers
-// ============================================================
-const decorated = (text) => {
-    const full = `${ZAKH}\n${BOT_NAME}\n\n${text}\n\n${ZAKH}`;
-    return full.split('\n').map(line => `> ${line}`).join('\n');
-};
-
+const decorated = (t) => `${ZAKH}\n${BOT_NAME}\n\n${t}\n\n${ZAKH}`.split('\n').map(l => `> ${l}`).join('\n');
 const contentOf = (msg) => normalizeMessageContent(msg.message) || msg.message || {};
 
-async function resolveTargetIdentifiers(sock, msg, remoteJid, args) {
-    const c = contentOf(msg);
-    const ctx = c.extendedTextMessage?.contextInfo;
-    let rawNum = null;
-
-    if (ctx?.mentionedJid?.length) {
-        rawNum = ctx.mentionedJid[0].split('@')[0].split(':')[0];
-    } else if (ctx?.participantAlt) {
-        rawNum = ctx.participantAlt.split('@')[0].split(':')[0];
-    } else if (ctx?.participant) {
-        rawNum = ctx.participant.split('@')[0].split(':')[0];
-    } else if (!remoteJid.endsWith('@g.us')) {
-        rawNum = remoteJid.split('@')[0].split(':')[0];
-    } else if (args[0]) {
-        const num = args[0].replace(/\D/g, '');
-        if (num.length >= 6) rawNum = num;
-    }
-
-    if (!rawNum) return null;
-
-    let primary = rawNum;
-    const aliases = new Set([rawNum]);
-
-    if (remoteJid.endsWith('@g.us')) {
-        try {
-            const meta = await getFastGroupMetadata(sock, remoteJid);
-            const p = meta.participants.find(x => {
-                const pId = (x.id || '').split('@')[0].split(':')[0];
-                const pLid = (x.lid || '').split('@')[0].split(':')[0];
-                return pId === rawNum || (pLid && pLid === rawNum);
-            });
-            if (p) {
-                const pId = (p.id || '').split('@')[0].split(':')[0];
-                const pLid = (p.lid || '').split('@')[0].split(':')[0];
-                if (pId) { primary = pId; aliases.add(pId); }
-                if (pLid) { aliases.add(pLid); }
-            }
-        } catch {}
-    }
-
-    return { primary, aliases: Array.from(aliases) };
-}
-
-function findZarfImage() {
-    const candidates = [
-        path.join(__dirname, '../zarf.jpg'),
-        path.join(__dirname, '../zarf.png'),
-        path.join(__dirname, '../zarf.jpeg'),
-        path.join(process.cwd(), 'zarf.jpg'),
-        path.join(process.cwd(), 'zarf.png')
-    ];
-    return candidates.find(p => fs.existsSync(p)) || null;
-}
-
-async function sendWithBotProfile(sock, jid, msg, text, mentions = [], ownerNum = '') {
-    const botJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : (ownerNum ? `${ownerNum}@s.whatsapp.net` : null);
-    let ppUrl = null;
-    if (botJid) {
-        try { ppUrl = await sock.profilePictureUrl(botJid, 'image'); } catch {}
-    }
-
-    if (ppUrl) {
-        try {
-            return await sock.sendMessage(jid, {
-                image: { url: ppUrl }, caption: text, mentions
-            }, { quoted: msg });
-        } catch {}
-    }
-
-    const zarfPath = findZarfImage();
-    if (zarfPath) {
-        try {
-            return await sock.sendMessage(jid, {
-                image: fs.readFileSync(zarfPath), caption: text, mentions
-            }, { quoted: msg });
-        } catch {}
-    }
-
-    return sock.sendMessage(jid, { text, mentions }, { quoted: msg });
-}
+const LINK_REGEX = /(https?:\/\/[^\s]+|www\.[^\s]+|chat\.whatsapp\.com\/[^\s]+|whatsapp\.com\/channel\/[^\s]+|wa\.me\/[^\s]+|t\.me\/[^\s]+|discord\.gg\/[^\s]+|bit\.ly\/[^\s]+|youtu\.be\/[^\s]+|(?:[a-z0-9-]+\.)+(?:com|net|org|io|me|co|info|xyz|tv|gg|ly|app|site|online|store|tech|shop|link|sa|ae|eg|ye|ma|iq|jo|kw|qa|om|bh|lb|sy|ps|dz|tn|ly|sd))\b/i;
+const hasLink = (t) => Boolean(t && LINK_REGEX.test(t));
 
 function extractAllText(c) {
     if (!c || c.stickerMessage) return '';
-    return [
-        c.conversation,
-        c.extendedTextMessage?.text,
-        c.extendedTextMessage?.matchedText,
-        c.extendedTextMessage?.canonicalUrl,
-        c.imageMessage?.caption,
-        c.videoMessage?.caption,
-        c.documentMessage?.caption
-    ].filter(Boolean).join(' ');
+    return [c.conversation, c.extendedTextMessage?.text, c.extendedTextMessage?.matchedText,
+        c.extendedTextMessage?.canonicalUrl, c.imageMessage?.caption, c.videoMessage?.caption,
+        c.documentMessage?.caption].filter(Boolean).join(' ');
 }
-
-const LINK_REGEX = /(https?:\/\/[^\s]+|www\.[^\s]+|chat\.whatsapp\.com\/[^\s]+|whatsapp\.com\/channel\/[^\s]+|wa\.me\/[^\s]+|t\.me\/[^\s]+|discord\.gg\/[^\s]+|bit\.ly\/[^\s]+|youtu\.be\/[^\s]+|(?:[a-z0-9-]+\.)+(?:com|net|org|io|me|co|info|xyz|tv|gg|ly|app|site|online|store|tech|shop|link|sa|ae|eg|ye|ma|iq|jo|kw|qa|om|bh|lb|sy|ps|dz|tn|ly|sd))\b/i;
-
-function hasLink(text) { return Boolean(text && LINK_REGEX.test(text)); }
-
 function hasContact(obj, depth = 0) {
     if (!obj || typeof obj !== 'object' || depth > 8) return false;
     if (obj.contactMessage || obj.contactsArrayMessage) return true;
@@ -282,17 +140,89 @@ function hasContact(obj, depth = 0) {
     return Object.values(obj).some(v => typeof v === 'object' && hasContact(v, depth + 1));
 }
 
-async function showProtection(sock, jid, msg, getProtection) {
-    const accountId = getAccountId(sock);
-    const p = getProtection();
-    protectionCache.set(accountId, {
-        linkProtection: !!p.linkProtection,
-        contactProtection: !!p.contactProtection
-    });
+async function resolveTarget(sock, msg, remoteJid, args) {
+    const c = contentOf(msg);
+    const ctx = c.extendedTextMessage?.contextInfo;
+    let raw = null;
+    if (ctx?.mentionedJid?.length) raw = ctx.mentionedJid[0].split('@')[0].split(':')[0];
+    else if (ctx?.participantAlt) raw = ctx.participantAlt.split('@')[0].split(':')[0];
+    else if (ctx?.participant) raw = ctx.participant.split('@')[0].split(':')[0];
+    else if (!remoteJid.endsWith('@g.us')) raw = remoteJid.split('@')[0].split(':')[0];
+    else if (args[0]) { const n = args[0].replace(/\D/g, ''); if (n.length >= 6) raw = n; }
+    if (!raw) return null;
+    let primary = raw; const aliases = new Set([raw]);
+    if (remoteJid.endsWith('@g.us')) {
+        try {
+            const meta = await getFastGroupMetadata(sock, remoteJid);
+            const p = meta.participants.find(x => {
+                const pi = (x.id || '').split('@')[0].split(':')[0];
+                const pl = (x.lid || '').split('@')[0].split(':')[0];
+                return pi === raw || (pl && pl === raw);
+            });
+            if (p) {
+                const pi = (p.id || '').split('@')[0].split(':')[0];
+                const pl = (p.lid || '').split('@')[0].split(':')[0];
+                if (pi) { primary = pi; aliases.add(pi); }
+                if (pl) aliases.add(pl);
+            }
+        } catch {}
+    }
+    return { primary, aliases: Array.from(aliases) };
+}
 
-    const linkState = p.linkProtection ? 'Active 🟢' : 'Disabled 🔴';
-    const contactState = p.contactProtection ? 'Active 🟢' : 'Disabled 🔴';
+async function isVipUserInternal(sock, remoteJid, phoneNum, altNum = '', ownerNum = '') {
+    const acc = getAcc(sock, ownerNum);
+    const list = acc.vip;
+    if (!list.length) return false;
+    if ((phoneNum && list.includes(phoneNum)) || (altNum && list.includes(altNum))) return true;
+    if (remoteJid?.endsWith('@g.us')) {
+        try {
+            const meta = await getFastGroupMetadata(sock, remoteJid);
+            const p = meta.participants.find(x => {
+                const pi = (x.id || '').split('@')[0].split(':')[0];
+                const pl = (x.lid || '').split('@')[0].split(':')[0];
+                return pi === phoneNum || pi === altNum || (pl && (pl === phoneNum || pl === altNum));
+            });
+            if (p) {
+                const pi = (p.id || '').split('@')[0].split(':')[0];
+                const pl = (p.lid || '').split('@')[0].split(':')[0];
+                if ((pi && list.includes(pi)) || (pl && list.includes(pl))) return true;
+            }
+        } catch {}
+    }
+    return false;
+}
 
+function getZarfImage() {
+    const paths = [path.join(__dirname, '../zarf.jpg'), path.join(__dirname, '../zarf.png'),
+        path.join(__dirname, '../zarf.jpeg'), path.join(process.cwd(), 'zarf.jpg')];
+    for (const p of paths) if (fs.existsSync(p)) { try { return fs.readFileSync(p); } catch {} }
+    return null;
+}
+
+async function sendWithProfile(sock, jid, msg, text, mentions = []) {
+    const botJid = sock.user?.id ? jidNormalizedUser(sock.user.id) : null;
+    let pp = null;
+    if (botJid) { try { pp = await sock.profilePictureUrl(botJid, 'image'); } catch {} }
+    if (pp) { try { return await sock.sendMessage(jid, { image: { url: pp }, caption: text, mentions }, { quoted: msg }); } catch {} }
+    const zi = getZarfImage();
+    if (zi) { try { return await sock.sendMessage(jid, { image: zi, caption: text, mentions }, { quoted: msg }); } catch {} }
+    return sock.sendMessage(jid, { text, mentions }, { quoted: msg });
+}
+
+function sendPunishment(sock, jid, mentionJid, ownerNum = '') {
+    const acc = getAcc(sock, ownerNum);
+    const text = acc.punishmentText || '_Action taken for violating group protection rules._';
+    const tasks = [];
+    if (acc.videoBuffer) tasks.push(sock.sendMessage(jid, { video: acc.videoBuffer, mimetype: 'video/mp4', ptv: true }).catch(() => {}));
+    tasks.push(sock.sendMessage(jid, { text: decorated(`_${text}_`), mentions: mentionJid ? [mentionJid] : [] }).catch(() => {}));
+    return Promise.all(tasks);
+}
+
+async function showProtection(sock, jid, msg, ownerNum) {
+    const p = getProtection(sock, ownerNum);
+    const ls = p.linkProtection ? 'Active 🟢' : 'Disabled 🔴';
+    const cs = p.contactProtection ? 'Active 🟢' : 'Disabled 🔴';
     const buttons = [{
         name: 'single_select',
         buttonParamsJson: JSON.stringify({
@@ -300,410 +230,270 @@ async function showProtection(sock, jid, msg, getProtection) {
             sections: [{
                 title: 'Protection & Access Controls',
                 rows: [
-                    { header: 'Enable', title: '🟢 Enable Full Protection', description: 'Anti-Link (3 warns) & Anti-Contact (.on)', id: '.on' },
-                    { header: 'Disable', title: '🔴 Disable Full Protection', description: 'Turn off all protection (.off)', id: '.off' },
+                    { header: 'Enable', title: '🟢 Enable Full Protection', description: 'Anti-Link & Anti-Contact', id: '.on' },
+                    { header: 'Disable', title: '🔴 Disable Full Protection', description: 'Turn off all protection', id: '.off' },
                     { header: 'Video', title: '🎬 Save Circle Video', description: 'Reply to a video with .ved', id: '.ved' },
                     { header: 'Message', title: '📝 Set Punishment Text', description: 'Use .mes followed by text', id: '.mes' },
-                    { header: 'Access', title: '👥 Admins Mode (ALL)', description: 'Allow group admins to manage (.all)', id: '.all' },
-                    { header: 'Access', title: '👑 Owner Mode (SELF)', description: 'Restrict control to owner only (.self)', id: '.self' },
-                    { header: 'VIP', title: '⭐ Add VIP User (.add)', description: 'Mention/Reply/DM to grant full bot access', id: '.add' },
-                    { header: 'VIP', title: '📋 Show VIP List (.see)', description: 'View numbered VIP list with profile', id: '.see' },
-                    { header: 'Admin Trust', title: '🛡️ Trust Admin Manager (.can)', description: 'Allow user to promote/demote admins', id: '.can' },
-                    { header: 'Admin Trust', title: '📋 Show Trusted List (.see2)', description: 'View numbered trusted managers with profile', id: '.see2' }
+                    { header: 'Access', title: '👥 Admins Mode (.all)', description: 'Allow group admins', id: '.all' },
+                    { header: 'Access', title: '👑 Owner Mode (.self)', description: 'Restrict to owner only', id: '.self' },
+                    { header: 'VIP', title: '⭐ Add VIP (.add)', description: 'Mention/Reply/DM to grant access', id: '.add' },
+                    { header: 'VIP', title: '📋 Show VIP List (.vip)', description: 'View VIP list', id: '.vip' },
+                    { header: 'Trust', title: '🛡️ Trust Admin Manager (.can)', description: 'Allow promote/demote', id: '.can' },
+                    { header: 'Trust', title: '📋 Show Trusted List (.trusted)', description: 'View trusted list', id: '.trusted' }
                 ]
             }]
         })
     }];
-
-    return sendInteractiveMessage(sock, jid, {
-        text: decorated(
-            `_『 🛡️ VENAR PROTECTION SYSTEM 』_\n\n` +
-            `🔗 _Anti-Link:_ *${linkState}*\n` +
-            `👤 _Anti-Contact:_ *${contactState}*\n` +
-            `🛡️ _Anti-Promote/Demote:_ *${linkState}*\n\n` +
-            `🗑️ _Remove VIP:_ *.remove*\n` +
-            `🗑️ _Remove Trusted:_ *.remove2*\n\n` +
-            `_Select an option from the panel below._`
-        ),
-        footer: BOT_NAME,
-        interactiveButtons: buttons
-    }, { quoted: msg });
-}
-
-function sendPunishment(sock, jid, mentionJid, customText) {
-    const acc = getAccount(sock);
-    const text = customText || acc.punishmentText || '_Action taken for violating group protection rules._';
-    const tasks = [];
-    if (acc.videoBuffer) {
-        tasks.push(sock.sendMessage(jid, { video: acc.videoBuffer, mimetype: 'video/mp4', ptv: true }).catch(() => {}));
+    const text = decorated(
+        `_『 🛡️ VENAR PROTECTION SYSTEM 』_\n\n` +
+        `🔗 _Anti-Link:_ *${ls}*\n👤 _Anti-Contact:_ *${cs}*\n🛡️ _Anti-Promote/Demote:_ *${ls}*\n\n` +
+        `🗑️ _Remove VIP:_ *.remove*\n🗑️ _Remove Trusted:_ *.remove2*\n\n_Select an option below._`
+    );
+    if (!sendInteractiveMessage) return sock.sendMessage(jid, { text }, { quoted: msg });
+    try {
+        return await sendInteractiveMessage(sock, jid, { text, footer: BOT_NAME, interactiveButtons: buttons }, { quoted: msg });
+    } catch {
+        return sock.sendMessage(jid, { text }, { quoted: msg });
     }
-    tasks.push(sock.sendMessage(jid, { text: decorated(`_${text}_`), mentions: mentionJid ? [mentionJid] : [] }).catch(() => {}));
-    return Promise.all(tasks);
 }
 
-// ============================================================
-// 🎯 Main export — signature محفوظة كما هي
-// ============================================================
-module.exports = async (
-    sock, msg, command, args, remoteJid, senderJid, isOwner,
-    formatMsg, getAccess, saveAccess, getProtection, saveProtection, isAdmin = false, isVip = false, ownerNum = ''
-) => {
-    const jid = remoteJid;
-    const access = getAccess();
+// ============ Router ============
+async function routeProtection(sock, msg, cmdName, args, jid, sender, text) {
+    const botPhone = (sock.user?.id || '').split(':')[0].split('@')[0] || '';
+    const senderPhone = sender.split('@')[0].split(':')[0];
+    const isOwner = msg.key.fromMe || senderPhone === botPhone;
+    const isVip = await isVipUserInternal(sock, jid, senderPhone, '', botPhone);
+    
+    let isAdmin = false;
+    if (jid.endsWith('@g.us')) {
+        try {
+            const meta = await getFastGroupMetadata(sock, jid);
+            const p = meta.participants.find(x => {
+                const pi = (x.id || '').split('@')[0].split(':')[0];
+                const pl = (x.lid || '').split('@')[0].split(':')[0];
+                return pi === senderPhone || (pl && pl === senderPhone);
+            });
+            isAdmin = p?.admin === 'admin' || p?.admin === 'superadmin';
+        } catch {}
+    }
+    
+    const access = getAccess(sock, botPhone);
     const allowed = isOwner || isVip || (access.mode === 'all' && isAdmin);
     if (!allowed) return;
 
-    if (['sections', 'اقسام', 'أقسام', 'sec_protection', 'حماية', 'الحماية'].includes(command)) {
-        return showProtection(sock, jid, msg, getProtection);
+    if (['sections', 'اقسام', 'أقسام', 'sec_protection', 'حماية', 'الحماية'].includes(cmdName)) {
+        return showProtection(sock, jid, msg, botPhone);
     }
-
-    if (command === 'add') {
+    if (cmdName === 'add') {
         if (!isOwner) return;
-        const resolved = await resolveTargetIdentifiers(sock, msg, jid, args);
-        if (!resolved) {
-            return sock.sendMessage(jid, { text: decorated('_⚠️ منشن الشخص أو رد على رسالته أو اكتب .add في الخاص لإضافته للقائمة المميزة._') }, { quoted: msg });
-        }
-        const list = getVipList(sock, ownerNum);
-        const exists = list.some(n => resolved.aliases.includes(n));
-        if (!exists) {
-            list.push(resolved.primary);
-            saveVipList(sock, ownerNum, list);
-        }
-        const savedNum = list.find(n => resolved.aliases.includes(n)) || resolved.primary;
-        const index = list.indexOf(savedNum) + 1;
-        return sock.sendMessage(jid, {
-            text: decorated(`_⭐ تم إضافة @${savedNum} إلى القائمة المميزة بنجاح._\n_🔢 رقمه في القائمة:_ *${index}*`),
-            mentions: [`${savedNum}@s.whatsapp.net`]
-        }, { quoted: msg });
+        const r = await resolveTarget(sock, msg, jid, args);
+        if (!r) return sock.sendMessage(jid, { text: decorated('_⚠️ منشن الشخص أو رد على رسالته._') }, { quoted: msg });
+        const acc = getAcc(sock, botPhone);
+        if (!acc.vip.some(n => r.aliases.includes(n))) { acc.vip.push(r.primary); try { fs.writeFileSync(acc.paths.vip, JSON.stringify(acc.vip, null, 2), 'utf8'); } catch {} }
+        const saved = acc.vip.find(n => r.aliases.includes(n)) || r.primary;
+        return sock.sendMessage(jid, { text: decorated(`_⭐ تم إضافة @${saved} للقائمة المميزة._\n_🔢 الترتيب:_ *${acc.vip.indexOf(saved) + 1}*`), mentions: [`${saved}@s.whatsapp.net`] }, { quoted: msg });
     }
-
-    if (command === 'see') {
-        const list = getVipList(sock, ownerNum);
-        if (list.length === 0) {
-            return sendWithBotProfile(sock, jid, msg, decorated('_📋 القائمة المميزة فارغة حالياً._'), [], ownerNum);
-        }
-        const lines = list.map((num, i) => `*${i + 1}.* @${num}`).join('\n');
-        const mentions = list.map(num => `${num}@s.whatsapp.net`);
-        return sendWithBotProfile(
-            sock, jid, msg,
-            decorated(`_⭐ قائمة الأشخاص المميزين (${list.length})_\n\n${lines}`),
-            mentions, ownerNum
-        );
+    if (cmdName === 'vip') {
+        const list = getAcc(sock, botPhone).vip;
+        if (!list.length) return sendWithProfile(sock, jid, msg, decorated('_📋 القائمة المميزة فارغة._'));
+        const lines = list.map((n, i) => `*${i + 1}.* @${n}`).join('\n');
+        return sendWithProfile(sock, jid, msg, decorated(`_⭐ القائمة المميزة (${list.length})_\n\n${lines}`), list.map(n => `${n}@s.whatsapp.net`));
     }
-
-    if (command === 'remove') {
+    if (cmdName === 'remove') {
         if (!isOwner) return;
-        const list = getVipList(sock, ownerNum);
-        if (list.length === 0) {
-            return sock.sendMessage(jid, { text: decorated('_📋 القائمة المميزة فارغة بالفعل._') }, { quoted: msg });
+        const acc = getAcc(sock, botPhone);
+        const list = acc.vip;
+        if (!list.length) return sock.sendMessage(jid, { text: decorated('_📋 القائمة فارغة._') }, { quoted: msg });
+        if (args[0] && /^\d+$/.test(args[0]) && +args[0] >= 1 && +args[0] <= list.length) {
+            const removed = list[+args[0] - 1];
+            acc.vip = list.filter((_, i) => i !== +args[0] - 1);
+            try { fs.writeFileSync(acc.paths.vip, JSON.stringify(acc.vip, null, 2), 'utf8'); } catch {}
+            return sock.sendMessage(jid, { text: decorated(`_🗑️ حُذف @${removed}._`), mentions: [`${removed}@s.whatsapp.net`] }, { quoted: msg });
         }
-
-        if (args[0] && /^\d+$/.test(args[0]) && Number(args[0]) >= 1 && Number(args[0]) <= list.length) {
-            const removedNum = list[Number(args[0]) - 1];
-            const updated = list.filter((_, idx) => idx !== Number(args[0]) - 1);
-            saveVipList(sock, ownerNum, updated);
-            return sock.sendMessage(jid, {
-                text: decorated(`_🗑️ تم حذف @${removedNum} من القائمة المميزة بنجاح، ولم يعد يملك صلاحيات البوت._`),
-                mentions: [`${removedNum}@s.whatsapp.net`]
-            }, { quoted: msg });
-        }
-
-        const resolved = await resolveTargetIdentifiers(sock, msg, jid, args);
-        if (!resolved || !list.some(n => resolved.aliases.includes(n))) {
-            return sock.sendMessage(jid, { text: decorated('_⚠️ الشخص غير موجود في القائمة المميزة. اكتب رقم ترتيبه (مثال: .remove 1) أو منشنه أو رد على رسالته._') }, { quoted: msg });
-        }
-
-        const removedNum = list.find(n => resolved.aliases.includes(n));
-        saveVipList(sock, ownerNum, list.filter(n => !resolved.aliases.includes(n)));
-        return sock.sendMessage(jid, {
-            text: decorated(`_🗑️ تم حذف @${removedNum} من القائمة المميزة بنجاح، ولم يعد يملك صلاحيات البوت._`),
-            mentions: [`${removedNum}@s.whatsapp.net`]
-        }, { quoted: msg });
+        const r = await resolveTarget(sock, msg, jid, args);
+        if (!r || !list.some(n => r.aliases.includes(n))) return sock.sendMessage(jid, { text: decorated('_⚠️ غير موجود. اكتب رقم الترتيب أو منشن._') }, { quoted: msg });
+        const removed = list.find(n => r.aliases.includes(n));
+        acc.vip = list.filter(n => !r.aliases.includes(n));
+        try { fs.writeFileSync(acc.paths.vip, JSON.stringify(acc.vip, null, 2), 'utf8'); } catch {}
+        return sock.sendMessage(jid, { text: decorated(`_🗑️ حُذف @${removed}._`), mentions: [`${removed}@s.whatsapp.net`] }, { quoted: msg });
     }
-
-    if (command === 'can') {
+    if (cmdName === 'can') {
         if (!isOwner) return;
-        const resolved = await resolveTargetIdentifiers(sock, msg, jid, args);
-        if (!resolved) {
-            return sock.sendMessage(jid, { text: decorated('_⚠️ منشن الشخص أو رد على رسالته أو اكتب .can في الخاص لمنحه صلاحية رفع وسحب الإشراف._') }, { quoted: msg });
-        }
-        const list = getCanList(sock, ownerNum);
-        const exists = list.some(n => resolved.aliases.includes(n));
-        if (!exists) {
-            list.push(resolved.primary);
-            saveCanList(sock, ownerNum, list);
-        }
-        const savedNum = list.find(n => resolved.aliases.includes(n)) || resolved.primary;
-        const index = list.indexOf(savedNum) + 1;
-        return sock.sendMessage(jid, {
-            text: decorated(`_🛡️ تم منح @${savedNum} صلاحية رفع وسحب الإشراف بنجاح._\n_🔢 رقمه في القائمة:_ *${index}*`),
-            mentions: [`${savedNum}@s.whatsapp.net`]
-        }, { quoted: msg });
+        const r = await resolveTarget(sock, msg, jid, args);
+        if (!r) return sock.sendMessage(jid, { text: decorated('_⚠️ منشن الشخص أو رد على رسالته._') }, { quoted: msg });
+        const acc = getAcc(sock, botPhone);
+        if (!acc.can.some(n => r.aliases.includes(n))) { acc.can.push(r.primary); try { fs.writeFileSync(acc.paths.can, JSON.stringify(acc.can, null, 2), 'utf8'); } catch {} }
+        const saved = acc.can.find(n => r.aliases.includes(n)) || r.primary;
+        return sock.sendMessage(jid, { text: decorated(`_🛡️ تم منح @${saved} صلاحية الإشراف._\n_🔢 الترتيب:_ *${acc.can.indexOf(saved) + 1}*`), mentions: [`${saved}@s.whatsapp.net`] }, { quoted: msg });
     }
-
-    if (command === 'see2') {
-        const list = getCanList(sock, ownerNum);
-        if (list.length === 0) {
-            return sendWithBotProfile(sock, jid, msg, decorated('_📋 قائمة المصرح لهم برفع وسحب الإشراف فارغة حالياً._'), [], ownerNum);
-        }
-        const lines = list.map((num, i) => `*${i + 1}.* @${num}`).join('\n');
-        const mentions = list.map(num => `${num}@s.whatsapp.net`);
-        return sendWithBotProfile(
-            sock, jid, msg,
-            decorated(`_🛡️ قائمة المصرح لهم برفع وسحب الإشراف (${list.length})_\n\n${lines}`),
-            mentions, ownerNum
-        );
+    if (cmdName === 'trusted') {
+        const list = getAcc(sock, botPhone).can;
+        if (!list.length) return sendWithProfile(sock, jid, msg, decorated('_📋 قائمة الإشراف فارغة._'));
+        const lines = list.map((n, i) => `*${i + 1}.* @${n}`).join('\n');
+        return sendWithProfile(sock, jid, msg, decorated(`_🛡️ قائمة الإشراف (${list.length})_\n\n${lines}`), list.map(n => `${n}@s.whatsapp.net`));
     }
-
-    if (command === 'remove2') {
+    if (cmdName === 'remove2') {
         if (!isOwner) return;
-        const list = getCanList(sock, ownerNum);
-        if (list.length === 0) {
-            return sock.sendMessage(jid, { text: decorated('_📋 قائمة المصرح لهم برفع وسحب الإشراف فارغة بالفعل._') }, { quoted: msg });
+        const acc = getAcc(sock, botPhone);
+        const list = acc.can;
+        if (!list.length) return sock.sendMessage(jid, { text: decorated('_📋 القائمة فارغة._') }, { quoted: msg });
+        if (args[0] && /^\d+$/.test(args[0]) && +args[0] >= 1 && +args[0] <= list.length) {
+            const removed = list[+args[0] - 1];
+            acc.can = list.filter((_, i) => i !== +args[0] - 1);
+            try { fs.writeFileSync(acc.paths.can, JSON.stringify(acc.can, null, 2), 'utf8'); } catch {}
+            return sock.sendMessage(jid, { text: decorated(`_🗑️ حُذف @${removed}._`), mentions: [`${removed}@s.whatsapp.net`] }, { quoted: msg });
         }
-
-        if (args[0] && /^\d+$/.test(args[0]) && Number(args[0]) >= 1 && Number(args[0]) <= list.length) {
-            const removedNum = list[Number(args[0]) - 1];
-            const updated = list.filter((_, idx) => idx !== Number(args[0]) - 1);
-            saveCanList(sock, ownerNum, updated);
-            return sock.sendMessage(jid, {
-                text: decorated(`_🗑️ تم حذف @${removedNum} من قائمة صلاحية الإشراف بنجاح._`),
-                mentions: [`${removedNum}@s.whatsapp.net`]
-            }, { quoted: msg });
-        }
-
-        const resolved = await resolveTargetIdentifiers(sock, msg, jid, args);
-        if (!resolved || !list.some(n => resolved.aliases.includes(n))) {
-            return sock.sendMessage(jid, { text: decorated('_⚠️ الشخص غير موجود في قائمة صلاحية الإشراف. اكتب رقم ترتيبه (مثال: .remove2 1) أو منشنه أو رد على رسالته._') }, { quoted: msg });
-        }
-
-        const removedNum = list.find(n => resolved.aliases.includes(n));
-        saveCanList(sock, ownerNum, list.filter(n => !resolved.aliases.includes(n)));
-        return sock.sendMessage(jid, {
-            text: decorated(`_🗑️ تم حذف @${removedNum} من قائمة صلاحية الإشراف بنجاح._`),
-            mentions: [`${removedNum}@s.whatsapp.net`]
-        }, { quoted: msg });
+        const r = await resolveTarget(sock, msg, jid, args);
+        if (!r || !list.some(n => r.aliases.includes(n))) return sock.sendMessage(jid, { text: decorated('_⚠️ غير موجود._') }, { quoted: msg });
+        const removed = list.find(n => r.aliases.includes(n));
+        acc.can = list.filter(n => !r.aliases.includes(n));
+        try { fs.writeFileSync(acc.paths.can, JSON.stringify(acc.can, null, 2), 'utf8'); } catch {}
+        return sock.sendMessage(jid, { text: decorated(`_🗑️ حُذف @${removed}._`), mentions: [`${removed}@s.whatsapp.net`] }, { quoted: msg });
     }
-
-    if (command === 'on' || command === 'off') {
-        const enabled = command === 'on';
-        const p = getProtection();
-        p.linkProtection = enabled;
-        p.contactProtection = enabled;
-        saveProtection(p);
-        protectionCache.set(getAccountId(sock, ownerNum), {
-            linkProtection: enabled,
-            contactProtection: enabled
-        });
-        return sock.sendMessage(jid, {
-            text: decorated(enabled
-                ? '_🟢 Protection enabled: Anti-Link (3 warnings) & Anti-Contact (instant lock & kick)._'
-                : '_🔴 Protection system has been disabled._')
-        }, { quoted: msg });
+    if (cmdName === 'on' || cmdName === 'off') {
+        const enabled = cmdName === 'on';
+        const p = getProtection(sock, botPhone);
+        p.linkProtection = enabled; p.contactProtection = enabled;
+        saveProtection(sock, botPhone, p);
+        return sock.sendMessage(jid, { text: decorated(enabled ? '_🟢 Protection enabled._' : '_🔴 Protection disabled._') }, { quoted: msg });
     }
-
-    if (command === 'all' || command === 'self') {
+    if (cmdName === 'all' || cmdName === 'self') {
         if (!isOwner) return;
-        access.mode = command;
-        saveAccess(access);
-        return sock.sendMessage(jid, {
-            text: decorated(command === 'all'
-                ? '_👥 ALL Mode enabled: Group admins can now use the bot._'
-                : '_👑 SELF Mode enabled: Only the owner can use the bot._')
-        }, { quoted: msg });
+        const a = getAccess(sock, botPhone); a.mode = cmdName;
+        saveAccess(sock, botPhone, a);
+        return sock.sendMessage(jid, { text: decorated(cmdName === 'all' ? '_👥 ALL mode._' : '_👑 SELF mode._') }, { quoted: msg });
     }
-
-    if (command === 'mes') {
-        const value = args.join(' ').trim();
-        if (!value) return sock.sendMessage(jid, { text: decorated('_⚠️ Usage: .mes <punishment text>_') }, { quoted: msg });
-        const acc = getAccount(sock, ownerNum);
-        fs.writeFileSync(acc.paths.punishment, value, 'utf8');
-        acc.punishmentText = value;
-        return sock.sendMessage(jid, { text: decorated('_✅ Punishment message saved successfully._') }, { quoted: msg });
+    if (cmdName === 'mes') {
+        const val = args.join(' ').trim();
+        if (!val) return sock.sendMessage(jid, { text: decorated('_⚠️ Usage: .mes <text>_') }, { quoted: msg });
+        const acc = getAcc(sock, botPhone);
+        try { fs.writeFileSync(acc.paths.punish, val, 'utf8'); } catch {}
+        acc.punishmentText = val;
+        return sock.sendMessage(jid, { text: decorated('_✅ Punishment text saved._') }, { quoted: msg });
     }
-
-    if (command === 'ved') {
+    if (cmdName === 'ved') {
         const c = contentOf(msg);
         const ctx = c.extendedTextMessage?.contextInfo;
         const quoted = ctx?.quotedMessage;
-        if (!quoted || !(normalizeMessageContent(quoted) || quoted).videoMessage) {
-            return sock.sendMessage(jid, { text: decorated('_⚠️ Reply to a video with .ved to save it._') }, { quoted: msg });
-        }
+        if (!quoted || !(normalizeMessageContent(quoted) || quoted).videoMessage)
+            return sock.sendMessage(jid, { text: decorated('_⚠️ Reply to a video with .ved._') }, { quoted: msg });
         try {
-            // 🔧 إصلاح: reuploadRequest لضمان تنزيل الفيديوهات القديمة
-            const buffer = await downloadMediaMessage({
-                key: { remoteJid: jid, id: ctx.stanzaId, participant: ctx.participant },
-                message: quoted
-            }, 'buffer', {}, {
-                logger: pino({ level: 'silent' }),
-                reuploadRequest: sock.updateMediaMessage
-            });
-
-            const acc = getAccount(sock, ownerNum);
-            const rawVideo = path.join(DATA, `raw_video_${acc.accountId}.mp4`);
-            fs.writeFileSync(rawVideo, buffer);
-
-            // 🔧 إصلاح: فصل try/catch لـ ffmpeg عن unlink لتجنب إفساد الفيديو الجيد
-            let ffmpegOk = false;
+            const buffer = await downloadMediaMessage(
+                { key: { remoteJid: jid, id: ctx.stanzaId, participant: ctx.participant }, message: quoted },
+                'buffer', {}, { logger: pino({ level: 'silent' }), reuploadRequest: sock.updateMediaMessage });
+            const acc = getAcc(sock, botPhone);
+            const raw = path.join(DATA, `raw_${acc.aid}.mp4`);
+            fs.writeFileSync(raw, buffer);
+            let ok = false;
             try {
-                await execAsync(
-                    `ffmpeg -y -i "${rawVideo}" -vf "crop='min(iw,ih)':'min(iw,ih)',scale=240:240" -c:v libx264 -preset ultrafast -crf 30 -r 24 -c:a aac -b:a 64k -movflags +faststart "${acc.paths.video}"`,
-                    { timeout: 20000 }
-                );
-                ffmpegOk = true;
+                await execAsync(`ffmpeg -y -i "${raw}" -vf "crop='min(iw,ih)':'min(iw,ih)',scale=240:240" -c:v libx264 -preset ultrafast -crf 30 -r 24 -c:a aac -b:a 64k -movflags +faststart "${acc.paths.video}"`, { timeout: 20000 });
+                ok = true;
             } catch {}
-
-            if (ffmpegOk) {
-                // حذف الملف الخام بعد نجاح ffmpeg
-                try { if (fs.existsSync(rawVideo)) fs.unlinkSync(rawVideo); } catch {}
-            } else {
-                // fallback: استخدام الفيديو الخام لو فشل ffmpeg
-                try { fs.renameSync(rawVideo, acc.paths.video); } catch {}
-            }
-
+            if (ok) { try { if (fs.existsSync(raw)) fs.unlinkSync(raw); } catch {} }
+            else { try { fs.renameSync(raw, acc.paths.video); } catch {} }
             acc.videoBuffer = fs.readFileSync(acc.paths.video);
-            return sock.sendMessage(jid, { text: decorated('_✅ Circle punishment video saved successfully._') }, { quoted: msg });
+            return sock.sendMessage(jid, { text: decorated('_✅ Circle video saved._') }, { quoted: msg });
         } catch (e) {
             console.error('❌ [ved]', e.message);
             return sock.sendMessage(jid, { text: decorated('_❌ Failed to save video._') }, { quoted: msg });
         }
     }
-};
+}
 
-// ============================================================
-// 🔍 isVipUser — per-account
-// ============================================================
-module.exports.isVipUser = async (sock, remoteJid, phoneNum, altNum = '') => {
-    const list = getVipList(sock);
-    if (!list.length) return false;
-    if ((phoneNum && list.includes(phoneNum)) || (altNum && list.includes(altNum))) return true;
-
-    if (remoteJid && remoteJid.endsWith('@g.us')) {
+// ============ Module export ============
+const cmdModule = {
+    name: 'on',
+    aliases: ['off', 'add', 'remove', 'can', 'remove2', 'all', 'self', 'mes', 'ved',
+              'sections', 'vip', 'trusted', 'حماية', 'الحماية', 'اقسام', 'أقسام'],
+    execute: async ({ sock, msg, from, sender, args, text }) => {
+        const cmdName = (text || '').slice(1).trim().split(/\s+/)[0].toLowerCase();
         try {
-            const meta = await getFastGroupMetadata(sock, remoteJid);
-            const p = meta.participants.find(x => {
-                const pId = (x.id || '').split('@')[0].split(':')[0];
-                const pLid = (x.lid || '').split('@')[0].split(':')[0];
-                return pId === phoneNum || pId === altNum || (pLid && (pLid === phoneNum || pLid === altNum));
-            });
-            if (p) {
-                const pId = (p.id || '').split('@')[0].split(':')[0];
-                const pLid = (p.lid || '').split('@')[0].split(':')[0];
-                if ((pId && list.includes(pId)) || (pLid && list.includes(pLid))) return true;
-            }
-        } catch {}
+            return await routeProtection(sock, msg, cmdName, args || [], from, sender, text || '');
+        } catch (e) {
+            console.error('❌ [protection]', e.message);
+        }
     }
-    return false;
 };
 
-// ============================================================
-// 🛡️ handleAdminProtection — per-account + سرعة محسّنة
-// ============================================================
-module.exports.handleAdminProtection = async (sock, update, ownerPhone = '') => {
+cmdModule.isVipUser = async (sock, remoteJid, phoneNum, altNum = '', ownerNum = '') =>
+    isVipUserInternal(sock, remoteJid, phoneNum, altNum, ownerNum);
+
+// ============ Admin protection (يُستدعى من bot.js) ============
+cmdModule.handleAdminProtection = async (sock, update, ownerPhone = '') => {
     try {
         const { id: jid, participants, action, author } = update;
-        if (!jid || !jid.endsWith('@g.us')) return;
+        if (!jid?.endsWith('@g.us')) return;
         if (action !== 'promote' && action !== 'demote') return;
-
-        const p = getFastProtection(sock, ownerPhone);
+        const p = getProtection(sock, ownerPhone);
         if (!p.linkProtection && !p.contactProtection) return;
-
         if (!author) return;
         const authorNum = author.split('@')[0].split(':')[0];
-        const botIdNum = (sock.user?.id || '').split(':')[0].split('@')[0];
-        const botLidNum = (sock.user?.lid || '').split(':')[0].split('@')[0];
-
-        if (authorNum === botIdNum || authorNum === botLidNum || (ownerPhone && authorNum === ownerPhone)) return;
-
-        const metadata = await getFastGroupMetadata(sock, jid, true);
-        const canList = getCanList(sock, ownerPhone);
-
-        const authorParticipant = metadata.participants.find(x => {
-            const pId = (x.id || '').split('@')[0].split(':')[0];
-            const pLid = (x.lid || '').split('@')[0].split(':')[0];
-            return pId === authorNum || (pLid && pLid === authorNum);
+        const botId = (sock.user?.id || '').split(':')[0].split('@')[0];
+        const botLid = (sock.user?.lid || '').split(':')[0].split('@')[0];
+        if (authorNum === botId || authorNum === botLid || (ownerPhone && authorNum === ownerPhone)) return;
+        const meta = await getFastGroupMetadata(sock, jid, true);
+        const canList = getAcc(sock, ownerPhone).can;
+        const authorP = meta.participants.find(x => {
+            const pi = (x.id || '').split('@')[0].split(':')[0];
+            const pl = (x.lid || '').split('@')[0].split(':')[0];
+            return pi === authorNum || (pl && pl === authorNum);
         });
         const authorIds = [authorNum];
-        if (authorParticipant?.id) authorIds.push(authorParticipant.id.split('@')[0].split(':')[0]);
-        if (authorParticipant?.lid) authorIds.push(authorParticipant.lid.split('@')[0].split(':')[0]);
-
+        if (authorP?.id) authorIds.push(authorP.id.split('@')[0].split(':')[0]);
+        if (authorP?.lid) authorIds.push(authorP.lid.split('@')[0].split(':')[0]);
         if (authorIds.some(id => canList.includes(id))) return;
-
-        const bot = metadata.participants.find(x => {
-            const pNum = (x.id || '').split(':')[0].split('@')[0];
-            const pLid = (x.lid || '').split(':')[0].split('@')[0];
-            return (botIdNum && (pNum === botIdNum || pLid === botIdNum)) || (botLidNum && (pNum === botLidNum || pLid === botLidNum));
+        const bot = meta.participants.find(x => {
+            const pn = (x.id || '').split(':')[0].split('@')[0];
+            const pl = (x.lid || '').split(':')[0].split('@')[0];
+            return (botId && (pn === botId || pl === botId)) || (botLid && (pn === botLid || pl === botLid));
         });
-        const botIsAdmin = bot?.admin === 'admin' || bot?.admin === 'superadmin';
-        if (!botIsAdmin) return;
-
+        if (bot?.admin !== 'admin' && bot?.admin !== 'superadmin') return;
         const toDemote = new Set([author]);
         if (action === 'promote' && Array.isArray(participants)) {
-            for (const target of participants) {
-                const tNum = target.split('@')[0].split(':')[0];
-                if (tNum !== botIdNum && tNum !== botLidNum) toDemote.add(target);
+            for (const t of participants) {
+                const tn = t.split('@')[0].split(':')[0];
+                if (tn !== botId && tn !== botLid) toDemote.add(t);
             }
         }
-
         try { await sock.groupParticipantsUpdate(jid, Array.from(toDemote), 'demote'); } catch {}
-
-        const remainingAdmins = metadata.participants
-            .filter(x => (x.admin === 'admin' || x.admin === 'superadmin') && !toDemote.has(x.id))
-            .map(x => x.id);
-
-        const adminTags = remainingAdmins.map(a => `@${a.split('@')[0].split(':')[0]}`).join(' ');
-        const actionText = action === 'promote' ? 'رفع إشراف' : 'سحب إشراف';
-
+        const remaining = meta.participants.filter(x => (x.admin === 'admin' || x.admin === 'superadmin') && !toDemote.has(x.id)).map(x => x.id);
+        const adminTags = remaining.map(a => `@${a.split('@')[0].split(':')[0]}`).join(' ');
         await sock.sendMessage(jid, {
-            text: decorated(
-                `_🚨 تنبيه أمني للمشرفين!_\n\n` +
-                `_⚠️ هناك محاولة ${actionText} غير مصرح بها من قبل:_ @${authorNum}\n` +
-                `_🛡️ تم سحب الإشراف تلقائياً دون طرد._\n\n` +
-                (adminTags ? `_👮‍♂️ المشرفون:_ ${adminTags}` : '')
-            ),
-            mentions: [...remainingAdmins, author]
+            text: decorated(`_🚨 تنبيه أمني!_\n\n_⚠️ محاولة ${action === 'promote' ? 'رفع' : 'سحب'} إشراف غير مصرح بها من:_ @${authorNum}\n_🛡️ تم سحب الإشراف تلقائياً._\n\n${adminTags ? `_👮‍♂️ المشرفون:_ ${adminTags}` : ''}`),
+            mentions: [...remaining, author]
         });
     } catch {}
 };
 
-// ============================================================
-// 🚨 handleAutoProtection — per-account + سرعة قصوى
-// ============================================================
-module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner) => {
+// ============ Auto protection (يُستدعى من bot.js) ============
+cmdModule.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner) => {
     try {
         if (!jid.endsWith('@g.us') || msg.key.fromMe || isOwner) return false;
-
-        const p = getFastProtection(sock);
+        const p = getProtection(sock);
         if (!p.linkProtection && !p.contactProtection) return false;
-
         const c = contentOf(msg);
         const badContact = p.contactProtection && hasContact(c);
         const badLink = !badContact && p.linkProtection && hasLink(extractAllText(c));
         if (!badLink && !badContact) return false;
-
-        const metadata = await getFastGroupMetadata(sock, jid);
+        const meta = await getFastGroupMetadata(sock, jid);
         const senderNum = senderJid.split('@')[0].split(':')[0];
-        const sender = metadata.participants.find(x => {
-            const xId = jidNormalizedUser(x.id || '');
-            const xLid = jidNormalizedUser(x.lid || '');
-            return xId === senderJid || xLid === senderJid || xId.split('@')[0] === senderNum || xLid.split('@')[0] === senderNum;
+        const sender = meta.participants.find(x => {
+            const xi = jidNormalizedUser(x.id || '');
+            const xl = jidNormalizedUser(x.lid || '');
+            return xi === senderJid || xl === senderJid || xi.split('@')[0] === senderNum || xl.split('@')[0] === senderNum;
         });
-        // 🔧 إصلاح: إذا لم نجد المرسل في الـ cache، تخطى (آمن وسريع — يمنع punishment خاطئ)
         if (!sender) return false;
         if (sender.admin === 'admin' || sender.admin === 'superadmin') return false;
-
-        const botIdNum = (sock.user?.id || '').split(':')[0].split('@')[0];
-        const botLidNum = (sock.user?.lid || '').split(':')[0].split('@')[0];
-        const bot = metadata.participants.find(x => {
-            const pNum = (x.id || '').split(':')[0].split('@')[0];
-            const pLid = (x.lid || '').split(':')[0].split('@')[0];
-            return (botIdNum && (pNum === botIdNum || pLid === botIdNum)) || (botLidNum && (pNum === botLidNum || pLid === botLidNum));
+        const botId = (sock.user?.id || '').split(':')[0].split('@')[0];
+        const botLid = (sock.user?.lid || '').split(':')[0].split('@')[0];
+        const bot = meta.participants.find(x => {
+            const pn = (x.id || '').split(':')[0].split('@')[0];
+            const pl = (x.lid || '').split(':')[0].split('@')[0];
+            return (botId && (pn === botId || pl === botId)) || (botLid && (pn === botLid || pl === botLid));
         });
         const botIsAdmin = bot?.admin === 'admin' || bot?.admin === 'superadmin';
         const targetId = sender.id || senderJid;
-
         if (badContact) {
-            // 🚀 كل الأوامر تُطلق بالتوازي — سرعة قصوى
             sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
             if (botIsAdmin) {
                 sock.groupSettingUpdate(jid, 'announcement').catch(() => {});
@@ -712,27 +502,20 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner)
             sendPunishment(sock, jid, targetId);
             return true;
         }
-
         if (badLink) {
-            // حذف الرابط أولاً + حساب التحذير بالتوازي
-            const deleteTask = sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
-
-            const warnings = getWarnings(sock);
+            const del = sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
+            const acc = getAcc(sock);
             const key = `${jid}_${senderNum}`;
-            warnings[key] = (warnings[key] || 0) + 1;
-            const count = warnings[key];
-
+            acc.warnings[key] = (acc.warnings[key] || 0) + 1;
+            const count = acc.warnings[key];
+            try { fs.writeFileSync(acc.paths.warnings, JSON.stringify(acc.warnings, null, 2), 'utf8'); } catch {}
             if (count < 3) {
-                saveWarnings(sock, warnings);
-                await deleteTask;
-                sock.sendMessage(jid, {
-                    text: decorated(`_⚠️ Warning (${count}/3)_\n\n_@${senderNum}, links are not allowed in this group._\n_You will be removed on the 3rd violation._`),
-                    mentions: [targetId]
-                }).catch(() => {});
+                await del;
+                sock.sendMessage(jid, { text: decorated(`_⚠️ Warning (${count}/3)_\n\n_@${senderNum}, links not allowed._`), mentions: [targetId] }).catch(() => {});
             } else {
-                delete warnings[key];
-                saveWarnings(sock, warnings);
-                await deleteTask;
+                delete acc.warnings[key];
+                try { fs.writeFileSync(acc.paths.warnings, JSON.stringify(acc.warnings, null, 2), 'utf8'); } catch {}
+                await del;
                 if (botIsAdmin && targetId) sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {});
                 sendPunishment(sock, jid, targetId);
             }
@@ -741,3 +524,5 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner)
         return false;
     } catch { return false; }
 };
+
+module.exports = cmdModule;

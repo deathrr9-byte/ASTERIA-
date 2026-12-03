@@ -5,7 +5,7 @@ const { exec } = require('child_process');
 const { promisify } = require('util');
 const execAsync = promisify(exec);
 
-// 🔧 إصلاح حرج: fallback من gifted-baileys إلى @whiskeysockets/baileys
+// 🔧 fallback من gifted-baileys إلى @whiskeysockets/baileys
 let Baileys;
 try {
     Baileys = require('gifted-baileys');
@@ -15,7 +15,7 @@ try {
 }
 const { downloadMediaMessage, normalizeMessageContent, jidNormalizedUser } = Baileys;
 
-// 🔧 إصلاح حرج: fallback لـ gifted-btns (يجب أن يكون آمناً)
+// 🔧 fallback لـ gifted-btns
 let sendInteractiveMessage = null;
 try {
     ({ sendInteractiveMessage } = require('gifted-btns'));
@@ -59,6 +59,7 @@ function getSessionMem(sessionId = 'default') {
         dir,
         files,
         groupCache: new Map(),
+        punishing: new Set(),
         warnings: readJson(files.warnings, {}),
         vip: readJson(files.vip, []),
         can: readJson(files.can, []),
@@ -235,10 +236,7 @@ async function showProtection(mem, sock, jid, msg, getProtection) {
     );
 
     if (!sendInteractiveMessage) {
-        // fallback: نص بدل الأزرار
-        return sock.sendMessage(jid, {
-            text: textPayload + '\n\n_📂 Sections: .on | .off | .ved | .mes | .add | .see_'
-        }, { quoted: msg });
+        return sock.sendMessage(jid, { text: textPayload + '\n\n_📂 Sections: .on | .off | .ved | .mes | .add | .see_' }, { quoted: msg });
     }
 
     try {
@@ -253,14 +251,14 @@ async function showProtection(mem, sock, jid, msg, getProtection) {
     }
 }
 
-function sendPunishment(mem, sock, jid, mentionJid, customText) {
+async function sendPunishment(mem, sock, jid, mentionJid, customText) {
     const text = customText || mem.punishmentText || '_Action taken for violating group protection rules._';
-    const tasks = [];
+    // 1) إرسال الفيديو أولاً والانتظار حتى يكتمل رفعه
     if (mem.videoBuffer) {
-        tasks.push(sock.sendMessage(jid, { video: mem.videoBuffer, mimetype: 'video/mp4', ptv: true }).catch(() => {}));
+        await sock.sendMessage(jid, { video: mem.videoBuffer, mimetype: 'video/mp4', ptv: true }).catch(() => {});
     }
-    tasks.push(sock.sendMessage(jid, { text: decorated(`_${text}_`), mentions: mentionJid ? [mentionJid] : [] }).catch(() => {}));
-    return Promise.all(tasks);
+    // 2) إرسال الرسالة ثانياً والانتظار حتى تُرسل (ثم بعدها يتم الطرد)
+    await sock.sendMessage(jid, { text: decorated(`_${text}_`), mentions: mentionJid ? [mentionJid] : [] }).catch(() => {});
 }
 
 module.exports = async (
@@ -437,7 +435,6 @@ module.exports = async (
             return sock.sendMessage(jid, { text: decorated('_⚠️ Reply to a video with .ved to save it._') }, { quoted: msg });
         }
         try {
-            // 🔧 إصلاح: إضافة reuploadRequest لضمان تنزيل الفيديوهات القديمة
             const buffer = await downloadMediaMessage({
                 key: { remoteJid: jid, id: ctx.stanzaId, participant: ctx.participant },
                 message: quoted
@@ -593,19 +590,42 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner,
         });
         const botIsAdmin = bot?.admin === 'admin' || bot?.admin === 'superadmin';
         const targetId = sender?.id || senderJid;
+        const lockKey = `${jid}_${senderNum}`;
 
         if (badContact) {
-            await sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
+            // 1) إطلاق حذف جهة الاتصال فوراً
+            const deleteTask = sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
+
+            // 2) فحص القفل فوراً قبل أي await لمنع تكرار العقوبة أو القفل أو الطرد
+            if (mem.punishing.has(lockKey)) {
+                await deleteTask;
+                return true;
+            }
+            mem.punishing.add(lockKey);
+            setTimeout(() => mem.punishing.delete(lockKey), 30000);
+
+            await deleteTask;
+
+            // 3) قفل الجروب
             if (botIsAdmin) {
                 await sock.groupSettingUpdate(jid, 'announcement').catch(() => {});
-                if (targetId) sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {});
             }
-            sendPunishment(mem, sock, jid, targetId);
+            // 4) إرسال العقوبة (الفيديو أولاً ثم الرسالة) مرة واحدة فقط
+            await sendPunishment(mem, sock, jid, targetId);
+            // 5) الطرد على الفور
+            if (botIsAdmin && targetId) {
+                await sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {});
+            }
             return true;
         }
 
         if (badLink) {
             const deleteTask = sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
+
+            if (mem.punishing.has(lockKey)) {
+                await deleteTask;
+                return true;
+            }
 
             const warnings = mem.warnings;
             const key = `${jid}_${senderNum}`;
@@ -620,11 +640,15 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner,
                     mentions: [targetId]
                 }).catch(() => {});
             } else {
+                mem.punishing.add(lockKey);
+                setTimeout(() => mem.punishing.delete(lockKey), 30000);
                 delete warnings[key];
                 saveWarnings(mem, warnings);
                 await deleteTask;
-                if (botIsAdmin && targetId) sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {});
-                sendPunishment(mem, sock, jid, targetId);
+                await sendPunishment(mem, sock, jid, targetId);
+                if (botIsAdmin && targetId) {
+                    await sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {});
+                }
             }
             return true;
         }

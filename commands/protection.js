@@ -24,7 +24,7 @@ if (!fs.existsSync(VIP_FILE)) fs.writeFileSync(VIP_FILE, '[]', 'utf8');
 if (!fs.existsSync(CAN_FILE)) fs.writeFileSync(CAN_FILE, '[]', 'utf8');
 
 const groupCache = new Map();
-const CACHE_TTL = 5 * 60 * 1000;
+const CACHE_TTL = 10 * 60 * 1000;
 let cachedProtection = null;
 let cachedWarnings = null;
 let cachedVip = null;
@@ -80,7 +80,13 @@ function getFastProtection() {
 
 async function getFastGroupMetadata(sock, jid, forceRefresh = false) {
     const cached = groupCache.get(jid);
-    if (!forceRefresh && cached && (Date.now() - cached.time < CACHE_TTL)) return cached.data;
+    if (!forceRefresh && cached) {
+        // تحديث الكاش في الخلفية بدون تعطيل سرعة الحذف
+        if (Date.now() - cached.time > CACHE_TTL / 2) {
+            sock.groupMetadata(jid).then(d => groupCache.set(jid, { data: d, time: Date.now() })).catch(() => {});
+        }
+        return cached.data;
+    }
     const data = await sock.groupMetadata(jid);
     groupCache.set(jid, { data, time: Date.now() });
     return data;
@@ -88,7 +94,6 @@ async function getFastGroupMetadata(sock, jid, forceRefresh = false) {
 
 const contentOf = (msg) => normalizeMessageContent(msg.message) || msg.message || {};
 
-// استخراج جميع المعرّفات الممكنة للشخص (رقمه + LID الخاص به) لضمان الإضافة والحذف الدقيق
 async function resolveTargetIdentifiers(sock, msg, remoteJid, args) {
     const c = contentOf(msg);
     const ctx = c.extendedTextMessage?.contextInfo;
@@ -296,7 +301,6 @@ module.exports = async (
             return sock.sendMessage(jid, { text: decorated('_📋 القائمة المميزة فارغة بالفعل._') }, { quoted: msg });
         }
 
-        // 1) الحذف برقم الشخص في القائمة مثل: .remove 1
         if (args[0] && /^\d+$/.test(args[0]) && Number(args[0]) >= 1 && Number(args[0]) <= list.length) {
             const removedNum = list[Number(args[0]) - 1];
             const updated = list.filter((_, idx) => idx !== Number(args[0]) - 1);
@@ -307,7 +311,6 @@ module.exports = async (
             }, { quoted: msg });
         }
 
-        // 2) الحذف بالمنشن أو الرد أو الخاص أو الرقم المباشر
         const resolved = await resolveTargetIdentifiers(sock, msg, jid, args);
         if (!resolved || !list.some(n => resolved.aliases.includes(n))) {
             return sock.sendMessage(jid, { text: decorated('_⚠️ الشخص غير موجود في القائمة المميزة. اكتب رقم ترتيبه (مثال: .remove 1) أو منشنه أو رد على رسالته أو اكتبها في الخاص._') }, { quoted: msg });
@@ -362,7 +365,6 @@ module.exports = async (
             return sock.sendMessage(jid, { text: decorated('_📋 قائمة المصرح لهم برفع وسحب الإشراف فارغة بالفعل._') }, { quoted: msg });
         }
 
-        // 1) الحذف برقم الشخص في القائمة مثل: .remove2 1
         if (args[0] && /^\d+$/.test(args[0]) && Number(args[0]) >= 1 && Number(args[0]) <= list.length) {
             const removedNum = list[Number(args[0]) - 1];
             const updated = list.filter((_, idx) => idx !== Number(args[0]) - 1);
@@ -373,7 +375,6 @@ module.exports = async (
             }, { quoted: msg });
         }
 
-        // 2) الحذف بالمنشن أو الرد أو الخاص أو الرقم المباشر
         const resolved = await resolveTargetIdentifiers(sock, msg, jid, args);
         if (!resolved || !list.some(n => resolved.aliases.includes(n))) {
             return sock.sendMessage(jid, { text: decorated('_⚠️ الشخص غير موجود في قائمة صلاحية الإشراف. اكتب رقم ترتيبه (مثال: .remove2 1) أو منشنه أو رد على رسالته أو اكتبها في الخاص._') }, { quoted: msg });
@@ -432,12 +433,21 @@ module.exports = async (
                 key: { remoteJid: jid, id: ctx.stanzaId, participant: ctx.participant },
                 message: quoted
             }, 'buffer', {}, { logger: pino({ level: 'silent' }) });
+
             const rawVideo = path.join(DATA, 'raw_video.mp4');
             fs.writeFileSync(rawVideo, buffer);
+
+            // تحويل فائق السرعة للفيديو الدائري
             try {
-                await execAsync(`ffmpeg -y -i "${rawVideo}" -vf "crop='min(iw,ih)':'min(iw,ih)',scale=360:360" -c:v libx264 -preset fast -c:a aac -movflags +faststart "${VIDEO}"`, { timeout: 30000 });
+                await execAsync(
+                    `ffmpeg -y -i "${rawVideo}" -vf "crop='min(iw,ih)':'min(iw,ih)',scale=240:240" -c:v libx264 -preset ultrafast -crf 30 -r 24 -c:a aac -b:a 64k -movflags +faststart "${VIDEO}"`,
+                    { timeout: 15000 }
+                );
                 if (fs.existsSync(rawVideo)) fs.unlinkSync(rawVideo);
-            } catch { fs.renameSync(rawVideo, VIDEO); }
+            } catch {
+                fs.renameSync(rawVideo, VIDEO);
+            }
+
             cachedVideoBuffer = fs.readFileSync(VIDEO);
             return sock.sendMessage(jid, { text: decorated('_✅ Circle punishment video saved successfully._') }, { quoted: msg });
         } catch {
@@ -488,7 +498,6 @@ module.exports.handleAdminProtection = async (sock, update, ownerPhone = '') => 
         const metadata = await getFastGroupMetadata(sock, jid, true);
         const canList = getCanList();
 
-        // التحقق من وجود الفاعل في قائمة (.can) سواء برقمه أو LID
         const authorParticipant = metadata.participants.find(x => {
             const pId = (x.id || '').split('@')[0].split(':')[0];
             const pLid = (x.lid || '').split('@')[0].split(':')[0];
@@ -571,17 +580,23 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner)
         const targetId = sender?.id || senderJid;
 
         if (badContact) {
-            const actions = [sock.sendMessage(jid, { delete: msg.key }).catch(() => {})];
+            // 1) حذف جهة الاتصال أولاً على الفور
+            await sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
+
+            // 2) قفل الجروب ثانياً
             if (botIsAdmin) {
-                actions.push(sock.groupSettingUpdate(jid, 'announcement').catch(() => {}));
-                if (targetId) actions.push(sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {}));
+                await sock.groupSettingUpdate(jid, 'announcement').catch(() => {});
+                // 3) الطرد وإرسال العقوبة
+                if (targetId) sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {});
             }
-            await Promise.all(actions);
             sendPunishment(sock, jid, targetId);
             return true;
         }
 
         if (badLink) {
+            // حذف الرابط فوراً بأقصى سرعة قبل أي شيء
+            const deleteTask = sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
+
             const warnings = getWarnings();
             const key = `${jid}_${senderNum}`;
             warnings[key] = (warnings[key] || 0) + 1;
@@ -589,19 +604,16 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner)
 
             if (count < 3) {
                 saveWarnings(warnings);
-                await Promise.all([
-                    sock.sendMessage(jid, { delete: msg.key }).catch(() => {}),
-                    sock.sendMessage(jid, {
-                        text: decorated(`_⚠️ Warning (${count}/3)_\n\n_@${senderNum}, links are not allowed in this group._\n_You will be removed on the 3rd violation._`),
-                        mentions: [targetId]
-                    }).catch(() => {})
-                ]);
+                await deleteTask;
+                sock.sendMessage(jid, {
+                    text: decorated(`_⚠️ Warning (${count}/3)_\n\n_@${senderNum}, links are not allowed in this group._\n_You will be removed on the 3rd violation._`),
+                    mentions: [targetId]
+                }).catch(() => {});
             } else {
                 delete warnings[key];
                 saveWarnings(warnings);
-                const actions = [sock.sendMessage(jid, { delete: msg.key }).catch(() => {})];
-                if (botIsAdmin && targetId) actions.push(sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {}));
-                await Promise.all(actions);
+                await deleteTask;
+                if (botIsAdmin && targetId) sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {});
                 sendPunishment(sock, jid, targetId);
             }
             return true;

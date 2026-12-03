@@ -14,13 +14,49 @@ const DATA = path.join(__dirname, '../data');
 const VIDEO = path.join(DATA, 'saved_video.mp4');
 const PUNISHMENT = path.join(DATA, 'custom_message.txt');
 const WARNINGS_FILE = path.join(DATA, 'warnings.json');
+const PROT_FILE = path.join(DATA, 'protection.json');
 
 fs.mkdirSync(DATA, { recursive: true });
 if (!fs.existsSync(WARNINGS_FILE)) fs.writeFileSync(WARNINGS_FILE, '{}', 'utf8');
 
+// كاش في الذاكرة لتجنب البطء الناتج عن قراءة الملفات وطلب بيانات المجموعة كل مرة
+const groupCache = new Map(); // jid -> { data, time }
+const CACHE_TTL = 5 * 60 * 1000; // 5 دقائق
+let cachedProtection = null;
+let cachedWarnings = null;
+let cachedVideoBuffer = fs.existsSync(VIDEO) ? fs.readFileSync(VIDEO) : null;
+let cachedPunishmentText = fs.existsSync(PUNISHMENT) ? fs.readFileSync(PUNISHMENT, 'utf8').trim() : null;
+
 const decorated = (text) => `${ZAKH}\n${BOT_NAME}\n\n${text}\n\n${ZAKH}`;
-const getWarnings = () => { try { return JSON.parse(fs.readFileSync(WARNINGS_FILE, 'utf8')); } catch { return {}; } };
-const saveWarnings = (w) => fs.writeFileSync(WARNINGS_FILE, JSON.stringify(w, null, 2), 'utf8');
+
+function getWarnings() {
+    if (!cachedWarnings) {
+        try { cachedWarnings = JSON.parse(fs.readFileSync(WARNINGS_FILE, 'utf8')); } catch { cachedWarnings = {}; }
+    }
+    return cachedWarnings;
+}
+
+function saveWarnings(w) {
+    cachedWarnings = w;
+    fs.promises.writeFile(WARNINGS_FILE, JSON.stringify(w, null, 2), 'utf8').catch(() => {});
+}
+
+function getFastProtection() {
+    if (!cachedProtection) {
+        try { cachedProtection = JSON.parse(fs.readFileSync(PROT_FILE, 'utf8')); }
+        catch { cachedProtection = { linkProtection: false, contactProtection: false }; }
+    }
+    return cachedProtection;
+}
+
+async function getFastGroupMetadata(sock, jid) {
+    const cached = groupCache.get(jid);
+    if (cached && (Date.now() - cached.time < CACHE_TTL)) return cached.data;
+    const data = await sock.groupMetadata(jid);
+    groupCache.set(jid, { data, time: Date.now() });
+    return data;
+}
+
 const contentOf = (msg) => normalizeMessageContent(msg.message) || msg.message || {};
 
 function extractAllText(c) {
@@ -36,9 +72,10 @@ function extractAllText(c) {
     ].filter(Boolean).join(' ');
 }
 
+const LINK_REGEX = /(https?:\/\/[^\s]+|www\.[^\s]+|chat\.whatsapp\.com\/[^\s]+|whatsapp\.com\/channel\/[^\s]+|wa\.me\/[^\s]+|t\.me\/[^\s]+|discord\.gg\/[^\s]+|bit\.ly\/[^\s]+|youtu\.be\/[^\s]+|(?:[a-z0-9-]+\.)+(?:com|net|org|io|me|co|info|xyz|tv|gg|ly|app|site|online|store|tech|shop|link|sa|ae|eg|ye|ma|iq|jo|kw|qa|om|bh|lb|sy|ps|dz|tn|ly|sd))\b/i;
+
 function hasLink(text) {
-    if (!text) return false;
-    return /(https?:\/\/[^\s]+|www\.[^\s]+|chat\.whatsapp\.com\/[^\s]+|whatsapp\.com\/channel\/[^\s]+|wa\.me\/[^\s]+|t\.me\/[^\s]+|discord\.gg\/[^\s]+|bit\.ly\/[^\s]+|youtu\.be\/[^\s]+|(?:[a-z0-9-]+\.)+(?:com|net|org|io|me|co|info|xyz|tv|gg|ly|app|site|online|store|tech|shop|link|sa|ae|eg|ye|ma|iq|jo|kw|qa|om|bh|lb|sy|ps|dz|tn|ly|sd))\b/i.test(text);
+    return Boolean(text && LINK_REGEX.test(text));
 }
 
 function hasContact(obj, depth = 0) {
@@ -50,6 +87,7 @@ function hasContact(obj, depth = 0) {
 
 async function showProtection(sock, jid, msg, getProtection) {
     const p = getProtection();
+    cachedProtection = p;
     const linkState = p.linkProtection ? 'Active 🟢' : 'Disabled 🔴';
     const contactState = p.contactProtection ? 'Active 🟢' : 'Disabled 🔴';
 
@@ -83,20 +121,14 @@ async function showProtection(sock, jid, msg, getProtection) {
     }, { quoted: msg });
 }
 
-async function sendPunishment(sock, jid, mentionJid, customText) {
-    const text = customText || (
-        fs.existsSync(PUNISHMENT)
-            ? fs.readFileSync(PUNISHMENT, 'utf8').trim()
-            : '_Action taken for violating group protection rules._'
-    );
-
-    if (fs.existsSync(VIDEO)) {
-        try {
-            await sock.sendMessage(jid, { video: fs.readFileSync(VIDEO), mimetype: 'video/mp4', ptv: true });
-        } catch {}
+function sendPunishment(sock, jid, mentionJid, customText) {
+    const text = customText || cachedPunishmentText || '_Action taken for violating group protection rules._';
+    const tasks = [];
+    if (cachedVideoBuffer) {
+        tasks.push(sock.sendMessage(jid, { video: cachedVideoBuffer, mimetype: 'video/mp4', ptv: true }).catch(() => {}));
     }
-
-    await sock.sendMessage(jid, { text: decorated(`_${text}_`), mentions: mentionJid ? [mentionJid] : [] });
+    tasks.push(sock.sendMessage(jid, { text: decorated(`_${text}_`), mentions: mentionJid ? [mentionJid] : [] }).catch(() => {}));
+    return Promise.all(tasks);
 }
 
 module.exports = async (
@@ -118,6 +150,7 @@ module.exports = async (
         p.linkProtection = enabled;
         p.contactProtection = enabled;
         saveProtection(p);
+        cachedProtection = p;
         return sock.sendMessage(jid, {
             text: decorated(enabled
                 ? '_🟢 Protection enabled: Anti-Link (3 warnings) & Anti-Contact (instant lock & kick)._'
@@ -140,6 +173,7 @@ module.exports = async (
         const value = args.join(' ').trim();
         if (!value) return sock.sendMessage(jid, { text: decorated('_⚠️ Usage: .mes <punishment text>_') }, { quoted: msg });
         fs.writeFileSync(PUNISHMENT, value, 'utf8');
+        cachedPunishmentText = value;
         return sock.sendMessage(jid, { text: decorated('_✅ Punishment message saved successfully._') }, { quoted: msg });
     }
 
@@ -161,6 +195,7 @@ module.exports = async (
                 await execAsync(`ffmpeg -y -i "${rawVideo}" -vf "crop='min(iw,ih)':'min(iw,ih)',scale=360:360" -c:v libx264 -preset fast -c:a aac -movflags +faststart "${VIDEO}"`, { timeout: 30000 });
                 if (fs.existsSync(rawVideo)) fs.unlinkSync(rawVideo);
             } catch { fs.renameSync(rawVideo, VIDEO); }
+            cachedVideoBuffer = fs.readFileSync(VIDEO);
             return sock.sendMessage(jid, { text: decorated('_✅ Circle punishment video saved successfully._') }, { quoted: msg });
         } catch {
             return sock.sendMessage(jid, { text: decorated('_❌ Failed to save video._') }, { quoted: msg });
@@ -171,9 +206,8 @@ module.exports = async (
 module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner) => {
     try {
         if (!jid.endsWith('@g.us') || msg.key.fromMe || isOwner) return false;
-        const protPath = path.join(DATA, 'protection.json');
-        if (!fs.existsSync(protPath)) return false;
-        const p = JSON.parse(fs.readFileSync(protPath, 'utf8'));
+
+        const p = getFastProtection();
         if (!p.linkProtection && !p.contactProtection) return false;
 
         const c = contentOf(msg);
@@ -181,7 +215,7 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner)
         const badLink = !badContact && p.linkProtection && hasLink(extractAllText(c));
         if (!badLink && !badContact) return false;
 
-        const metadata = await sock.groupMetadata(jid);
+        const metadata = await getFastGroupMetadata(sock, jid);
         const senderNum = senderJid.split('@')[0].split(':')[0];
         const sender = metadata.participants.find(x => {
             const xId = jidNormalizedUser(x.id || '');
@@ -201,15 +235,18 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner)
         const targetId = sender?.id || senderJid;
 
         if (badContact) {
-            if (botIsAdmin) try { await sock.groupSettingUpdate(jid, 'announcement'); } catch {}
-            try { await sock.sendMessage(jid, { delete: msg.key }); } catch {}
-            await sendPunishment(sock, jid, targetId);
-            if (botIsAdmin && targetId) try { await sock.groupParticipantsUpdate(jid, [targetId], 'remove'); } catch {}
+            // تنفيذ الحذف والقفل والطرد في نفس اللحظة بالتوازي
+            const actions = [sock.sendMessage(jid, { delete: msg.key }).catch(() => {})];
+            if (botIsAdmin) {
+                actions.push(sock.groupSettingUpdate(jid, 'announcement').catch(() => {}));
+                if (targetId) actions.push(sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {}));
+            }
+            await Promise.all(actions);
+            sendPunishment(sock, jid, targetId); // إرسال العقوبة بدون تعطيل الحذف والطرد
             return true;
         }
 
         if (badLink) {
-            try { await sock.sendMessage(jid, { delete: msg.key }); } catch {}
             const warnings = getWarnings();
             const key = `${jid}_${senderNum}`;
             warnings[key] = (warnings[key] || 0) + 1;
@@ -217,15 +254,20 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner)
 
             if (count < 3) {
                 saveWarnings(warnings);
-                await sock.sendMessage(jid, {
-                    text: decorated(`_⚠️ Warning (${count}/3)_\n\n_@${senderNum}, links are not allowed in this group._\n_You will be removed on the 3rd violation._`),
-                    mentions: [targetId]
-                });
+                await Promise.all([
+                    sock.sendMessage(jid, { delete: msg.key }).catch(() => {}),
+                    sock.sendMessage(jid, {
+                        text: decorated(`_⚠️ Warning (${count}/3)_\n\n_@${senderNum}, links are not allowed in this group._\n_You will be removed on the 3rd violation._`),
+                        mentions: [targetId]
+                    }).catch(() => {})
+                ]);
             } else {
                 delete warnings[key];
                 saveWarnings(warnings);
-                await sendPunishment(sock, jid, targetId);
-                if (botIsAdmin && targetId) try { await sock.groupParticipantsUpdate(jid, [targetId], 'remove'); } catch {}
+                const actions = [sock.sendMessage(jid, { delete: msg.key }).catch(() => {})];
+                if (botIsAdmin && targetId) actions.push(sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {}));
+                await Promise.all(actions);
+                sendPunishment(sock, jid, targetId);
             }
             return true;
         }

@@ -1,6 +1,19 @@
 const fs = require('fs');
 const path = require('path');
-const { jidNormalizedUser } = require('gifted-baileys');
+
+// 🔧 إصلاح حرج: fallback من gifted-baileys إلى @whiskeysockets/baileys
+let jidNormalizedUser;
+try {
+    ({ jidNormalizedUser } = require('gifted-baileys'));
+} catch (e) {
+    try {
+        ({ jidNormalizedUser } = require('@whiskeysockets/baileys'));
+        console.log('⚠️ gifted-baileys not found, using @whiskeysockets/baileys');
+    } catch (e2) {
+        jidNormalizedUser = (j) => j;
+        console.warn('⚠️ No baileys package found, jidNormalizedUser is identity');
+    }
+}
 
 const menuCommand = require('./commands/menu');
 const protectionCommand = require('./commands/protection');
@@ -90,142 +103,176 @@ function attachHandlers(sock, ownerPhone = '') {
     const sessionId = String(ownerPhone || 'default').replace(/\D/g, '') || 'default';
     const store = getSessionStore(sessionId);
 
+    console.log(`🔧 [handler] attachHandlers → session: ${sessionId}, owner: ${ownerPhone || 'unknown'}`);
+
     // حماية رفع وسحب الإشراف معزولة لهذه الجلسة
     sock.ev.on('group-participants.update', async (update) => {
-        if (typeof protectionCommand.handleAdminProtection === 'function') {
-            await protectionCommand.handleAdminProtection(sock, update, ownerPhone, sessionId);
+        try {
+            if (typeof protectionCommand.handleAdminProtection === 'function') {
+                await protectionCommand.handleAdminProtection(sock, update, ownerPhone, sessionId);
+            }
+        } catch (e) {
+            console.error('❌ [handler] adminProtection error:', e.message);
         }
     });
 
     sock.ev.on('messages.upsert', async (m) => {
-        if (m.type !== 'notify') return;
+        // 🔧 إصلاح: try/catch خارجي حتى لا تُعطل رسالة واحدة كل الأوامر
+        try {
+            if (m.type !== 'notify') return;
 
-        for (const msg of m.messages) {
-            if (!msg.message) continue;
-
-            const remoteJid = msg.key.remoteJid;
-            if (!remoteJid || remoteJid === 'status@broadcast') continue;
-
-            const rawSender = msg.key.participantAlt || msg.key.participant || remoteJid;
-            const senderJid = jidNormalizedUser(rawSender);
-            const altJid = msg.key.participant ? jidNormalizedUser(msg.key.participant) : senderJid;
-            const isFromMe = Boolean(msg.key.fromMe);
-
-            const access = store.getAccess();
-            const senderNumber = senderJid.split('@')[0].split(':')[0];
-            const altNumber = altJid.split('@')[0].split(':')[0];
-            const botNumber = (sock.user?.id || '').split(':')[0].split('@')[0];
-            const botLidNumber = (sock.user?.lid || '').split(':')[0].split('@')[0];
-            const ownerNum = ownerPhone || access.owner || botNumber;
-
-            if (!access.owner && ownerNum) {
-                access.owner = ownerNum;
-                store.saveAccess(access);
-            }
-
-            const isOwner = isFromMe ||
-                (ownerNum !== '' && (senderNumber === ownerNum || altNumber === ownerNum)) ||
-                (botNumber !== '' && (senderNumber === botNumber || altNumber === botNumber)) ||
-                (botLidNumber !== '' && (senderNumber === botLidNumber || altNumber === botLidNumber));
-
-            // 1) الحماية التلقائية للروابط وجهات الاتصال (معزولة لهذه الجلسة)
-            if (remoteJid.endsWith('@g.us') && typeof protectionCommand.handleAutoProtection === 'function') {
-                const wasDeleted = await protectionCommand.handleAutoProtection(sock, msg, remoteJid, senderJid, isOwner, sessionId);
-                if (wasDeleted) continue;
-            }
-
-            // 2) استخراج النص أو زر القائمة
-            const nativeParams = msg.message.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson;
-            let nativeButtonId = '';
-            if (nativeParams) {
+            for (const msg of m.messages) {
                 try {
-                    const parsed = JSON.parse(nativeParams);
-                    nativeButtonId = parsed.id || parsed.selectedId || parsed.row_id || '';
-                } catch {}
-            }
+                    if (!msg.message) continue;
 
-            const buttonId =
-                msg.message.buttonsResponseMessage?.selectedButtonId ||
-                msg.message.templateButtonReplyMessage?.selectedId ||
-                msg.message.listResponseMessage?.singleSelectReply?.selectedRowId ||
-                nativeButtonId || '';
+                    const remoteJid = msg.key.remoteJid;
+                    if (!remoteJid || remoteJid === 'status@broadcast') continue;
 
-            const rawText =
-                msg.message.conversation ||
-                msg.message.extendedTextMessage?.text ||
-                msg.message.imageMessage?.caption ||
-                msg.message.videoMessage?.caption ||
-                buttonId || '';
+                    const rawSender = msg.key.participantAlt || msg.key.participant || remoteJid;
+                    const senderJid = jidNormalizedUser(rawSender);
+                    const altJid = msg.key.participant ? jidNormalizedUser(msg.key.participant) : senderJid;
+                    const isFromMe = Boolean(msg.key.fromMe);
 
-            const text = rawText.trim();
-            if (!text) continue;
+                    const access = store.getAccess();
+                    const senderNumber = senderJid.split('@')[0].split(':')[0];
+                    const altNumber = altJid.split('@')[0].split(':')[0];
+                    const botNumber = (sock.user?.id || '').split(':')[0].split('@')[0];
+                    const botLidNumber = (sock.user?.lid || '').split(':')[0].split('@')[0];
+                    const ownerNum = ownerPhone || access.owner || botNumber;
 
-            // منع البوت من قراءة رسائله المرسلة بنفسه
-            if (text.startsWith(`> ${ZAKH}`) || text.startsWith(ZAKH)) continue;
+                    if (!access.owner && ownerNum) {
+                        access.owner = ownerNum;
+                        store.saveAccess(access);
+                    }
 
-            const isCommand = text.startsWith('.');
-            const cleanText = isCommand ? text.slice(1).trim() : (buttonId ? buttonId.replace(/^\./, '').trim() : '');
-            if (!cleanText) continue;
+                    const isOwner = isFromMe ||
+                        (ownerNum !== '' && (senderNumber === ownerNum || altNumber === ownerNum)) ||
+                        (botNumber !== '' && (senderNumber === botNumber || altNumber === botNumber)) ||
+                        (botLidNumber !== '' && (senderNumber === botLidNumber || altNumber === botLidNumber));
 
-            // 3) التحقق من القائمة المميزة (VIP) أو الإشراف لهذه الجلسة فقط
-            const isVip = typeof protectionCommand.isVipUser === 'function'
-                ? await protectionCommand.isVipUser(sock, remoteJid, senderNumber, altNumber, sessionId)
-                : false;
+                    // 1) الحماية التلقائية للروابط وجهات الاتصال
+                    if (remoteJid.endsWith('@g.us') && typeof protectionCommand.handleAutoProtection === 'function') {
+                        const wasDeleted = await protectionCommand.handleAutoProtection(sock, msg, remoteJid, senderJid, isOwner, sessionId);
+                        if (wasDeleted) continue;
+                    }
 
-            let isAdmin = false;
-            if (!isOwner && !isVip && access.mode === 'all' && remoteJid.endsWith('@g.us')) {
-                try {
-                    const metadata = await sock.groupMetadata(remoteJid);
-                    const participant = metadata.participants.find(p => {
-                        const pNum = (p.id || '').split('@')[0].split(':')[0];
-                        const pLid = (p.lid || '').split('@')[0].split(':')[0];
-                        return pNum === senderNumber || pNum === altNumber || (pLid && (pLid === senderNumber || pLid === altNumber));
-                    });
-                    isAdmin = participant?.admin === 'admin' || participant?.admin === 'superadmin';
-                } catch {}
-            }
+                    // 2) استخراج النص أو زر القائمة
+                    const nativeParams = msg.message.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson;
+                    let nativeButtonId = '';
+                    if (nativeParams) {
+                        try {
+                            const parsed = JSON.parse(nativeParams);
+                            nativeButtonId = parsed.id || parsed.selectedId || parsed.row_id || '';
+                        } catch {}
+                    }
 
-            const canManage = isOwner || isVip || (access.mode === 'all' && isAdmin);
-            if (!canManage) continue;
+                    const buttonId =
+                        msg.message.buttonsResponseMessage?.selectedButtonId ||
+                        msg.message.templateButtonReplyMessage?.selectedId ||
+                        msg.message.listResponseMessage?.singleSelectReply?.selectedRowId ||
+                        nativeButtonId || '';
 
-            const args = cleanText.split(/\s+/);
-            const command = args.shift().toLowerCase();
+                    const rawText =
+                        msg.message.conversation ||
+                        msg.message.extendedTextMessage?.text ||
+                        msg.message.imageMessage?.caption ||
+                        msg.message.videoMessage?.caption ||
+                        buttonId || '';
 
-            if (command === 'menu' || command === 'اوامر' || command === 'أوامر') {
-                await menuCommand(sock, msg, remoteJid, isOwner, formatMsg, ownerNum);
-                continue;
-            }
+                    const text = rawText.trim();
+                    if (!text) continue;
 
-            const protectionCmds = [
-                'sections', 'اقسام', 'أقسام', 'sec_protection', 'حماية', 'الحماية',
-                'on', 'off', 'all', 'self', 'mes', 'ved',
-                'add', 'see', 'remove', 'can', 'see2', 'remove2'
-            ];
+                    // منع البوت من قراءة رسائله المرسلة بنفسه
+                    if (text.startsWith(`> ${ZAKH}`) || text.startsWith(ZAKH)) continue;
 
-            if (protectionCmds.includes(command)) {
-                await protectionCommand(
-                    sock, msg, command, args, remoteJid, senderJid, isOwner,
-                    formatMsg, store.getAccess, store.saveAccess, store.getProtection, store.saveProtection,
-                    isAdmin, isVip, ownerNum, sessionId
-                );
-                continue;
-            }
+                    const isCommand = text.startsWith('.');
+                    const cleanText = isCommand ? text.slice(1).trim() : (buttonId ? buttonId.replace(/^\./, '').trim() : '');
+                    if (!cleanText) continue;
 
-            const cmdObj = commandsMap.get(command);
-            if (cmdObj) {
-                try {
-                    await cmdObj.execute({
-                        sock, msg, from: remoteJid, sender: senderJid,
-                        args, text: cleanText, isOwner, isAdmin, isVip, canManage, sessionId
-                    });
-                } catch (err) {
-                    console.error(`❌ Error in ${command}:`, err.message);
+                    // 3) التحقق من VIP أو الإشراف
+                    const isVip = typeof protectionCommand.isVipUser === 'function'
+                        ? await protectionCommand.isVipUser(sock, remoteJid, senderNumber, altNumber, sessionId)
+                        : false;
+
+                    let isAdmin = false;
+                    if (!isOwner && !isVip && access.mode === 'all' && remoteJid.endsWith('@g.us')) {
+                        try {
+                            const metadata = await sock.groupMetadata(remoteJid);
+                            const participant = metadata.participants.find(p => {
+                                const pNum = (p.id || '').split('@')[0].split(':')[0];
+                                const pLid = (p.lid || '').split('@')[0].split(':')[0];
+                                return pNum === senderNumber || pNum === altNumber || (pLid && (pLid === senderNumber || pLid === altNumber));
+                            });
+                            isAdmin = participant?.admin === 'admin' || participant?.admin === 'superadmin';
+                        } catch {}
+                    }
+
+                    const canManage = isOwner || isVip || (access.mode === 'all' && isAdmin);
+                    if (!canManage) continue;
+
+                    const args = cleanText.split(/\s+/);
+                    const command = args.shift().toLowerCase();
+
+                    if (command === 'menu' || command === 'اوامر' || command === 'أوامر') {
+                        // 🔧 إصلاح: try/catch حتى لا يُعطل menu بقية الأوامر
+                        try {
+                            await menuCommand(sock, msg, remoteJid, isOwner, formatMsg, ownerNum);
+                        } catch (e) {
+                            console.error('❌ [handler] menu error:', e.message);
+                        }
+                        continue;
+                    }
+
+                    const protectionCmds = [
+                        'sections', 'اقسام', 'أقسام', 'sec_protection', 'حماية', 'الحماية',
+                        'on', 'off', 'all', 'self', 'mes', 'ved',
+                        'add', 'see', 'remove', 'can', 'see2', 'remove2'
+                    ];
+
+                    if (protectionCmds.includes(command)) {
+                        // 🔧 إصلاح: try/catch
+                        try {
+                            await protectionCommand(
+                                sock, msg, command, args, remoteJid, senderJid, isOwner,
+                                formatMsg, store.getAccess, store.saveAccess, store.getProtection, store.saveProtection,
+                                isAdmin, isVip, ownerNum, sessionId
+                            );
+                        } catch (e) {
+                            console.error(`❌ [handler] protection cmd "${command}" error:`, e.message);
+                        }
+                        continue;
+                    }
+
+                    const cmdObj = commandsMap.get(command);
+                    if (cmdObj) {
+                        try {
+                            await cmdObj.execute({
+                                sock, msg, from: remoteJid, sender: senderJid,
+                                args, text: cleanText, isOwner, isAdmin, isVip, canManage, sessionId
+                            });
+                        } catch (err) {
+                            console.error(`❌ Error in ${command}:`, err.message);
+                        }
+                    }
+                } catch (innerErr) {
+                    // 🔧 إصلاح: خطأ في رسالة واحدة لا يوقف بقية الرسائل
+                    console.error('❌ [handler] message processing error:', innerErr.message);
                 }
             }
+        } catch (outerErr) {
+            console.error('❌ [handler] messages.upsert error:', outerErr.message);
         }
     });
+
+    console.log(`✅ [handler] messages.upsert listener attached for session ${sessionId}`);
 }
 
 module.exports = { attachHandlers };
 
-require('./telegram');
+// 🔧 إصلاح: try/catch حول require telegram حتى لا يكسر الملف كله
+try {
+    require('./telegram');
+} catch (e) {
+    console.error('❌ [handler] failed to load telegram.js:', e.message);
+    console.error('   Stack:', e.stack);
+                }

@@ -76,24 +76,39 @@ function attachHandlers(sock, ownerPhone = '') {
             const remoteJid = msg.key.remoteJid;
             if (!remoteJid || remoteJid === 'status@broadcast') continue;
 
-            const msgId = msg.key.id || '';
-            if (msgId.startsWith('BAE5') || msgId.startsWith('3EB0')) continue;
+            // تجاهل الرسائل القديمة قبل تشغيل البوت فقط
             const msgTime = Number(msg.messageTimestamp || 0);
             if (msgTime && msgTime < startTime - 15) continue;
 
-            const senderJid = jidNormalizedUser(msg.key.participant || remoteJid);
-            const isFromMe = msg.key.fromMe;
+            const rawSender = msg.key.participantAlt || msg.key.participant || remoteJid;
+            const senderJid = jidNormalizedUser(rawSender);
+            const altJid = msg.key.participant ? jidNormalizedUser(msg.key.participant) : senderJid;
+            const isFromMe = Boolean(msg.key.fromMe);
+
             const access = getAccess();
             const senderNumber = senderJid.split('@')[0].split(':')[0];
+            const altNumber = altJid.split('@')[0].split(':')[0];
             const botNumber = (sock.user?.id || '').split(':')[0].split('@')[0];
+            const botLidNumber = (sock.user?.lid || '').split(':')[0].split('@')[0];
             const ownerNum = ownerPhone || access.owner || botNumber;
-            const isOwner = isFromMe || (ownerNum !== '' && senderNumber === ownerNum);
 
+            if (!access.owner && ownerNum) {
+                access.owner = ownerNum;
+                saveAccess(access);
+            }
+
+            const isOwner = isFromMe ||
+                (ownerNum !== '' && (senderNumber === ownerNum || altNumber === ownerNum)) ||
+                (botNumber !== '' && (senderNumber === botNumber || altNumber === botNumber)) ||
+                (botLidNumber !== '' && (senderNumber === botLidNumber || altNumber === botLidNumber));
+
+            // 1) الحماية التلقائية للروابط وجهات الاتصال
             if (remoteJid.endsWith('@g.us') && typeof protectionCommand.handleAutoProtection === 'function') {
                 const wasDeleted = await protectionCommand.handleAutoProtection(sock, msg, remoteJid, senderJid, isOwner);
                 if (wasDeleted) continue;
             }
 
+            // 2) استخراج النص أو زر القائمة
             const nativeParams = msg.message.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson;
             let nativeButtonId = '';
             if (nativeParams) {
@@ -119,21 +134,27 @@ function attachHandlers(sock, ownerPhone = '') {
             const text = rawText.trim();
             if (!text) continue;
 
+            // منع البوت من قراءة رسائله المرسلة بنفسه (التي تبدأ بزخرفة البوت)
+            if (text.startsWith(`> ${ZAKH}`) || text.startsWith(ZAKH)) continue;
+
             const isCommand = text.startsWith('.');
             const cleanText = isCommand ? text.slice(1).trim() : (buttonId ? buttonId.replace(/^\./, '').trim() : '');
             if (!cleanText) continue;
 
+            // 3) التحقق من القائمة المميزة (VIP) أو الإشراف
             const isVip = typeof protectionCommand.isVipUser === 'function'
-                ? protectionCommand.isVipUser(senderNumber)
+                ? await protectionCommand.isVipUser(sock, remoteJid, senderNumber, altNumber)
                 : false;
 
             let isAdmin = false;
             if (!isOwner && !isVip && access.mode === 'all' && remoteJid.endsWith('@g.us')) {
                 try {
                     const metadata = await sock.groupMetadata(remoteJid);
-                    const participant = metadata.participants.find(
-                        p => jidNormalizedUser(p.id) === senderJid || p.id.split('@')[0].split(':')[0] === senderNumber
-                    );
+                    const participant = metadata.participants.find(p => {
+                        const pNum = (p.id || '').split('@')[0].split(':')[0];
+                        const pLid = (p.lid || '').split('@')[0].split(':')[0];
+                        return pNum === senderNumber || pNum === altNumber || (pLid && (pLid === senderNumber || pLid === altNumber));
+                    });
                     isAdmin = participant?.admin === 'admin' || participant?.admin === 'superadmin';
                 } catch {}
             }

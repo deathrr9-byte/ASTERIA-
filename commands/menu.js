@@ -593,21 +593,26 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner,
         const lockKey = `${jid}_${senderNum}`;
 
         if (badContact) {
-            // 1) حذف جهة الاتصال أولاً على الفور
-            await sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
+            // 1) إطلاق حذف جهة الاتصال فوراً
+            const deleteTask = sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
 
-            // منع تكرار القفل وإرسال العقوبة والطرد أكثر من مرة لنفس الشخص
-            if (mem.punishing.has(lockKey)) return true;
+            // 2) فحص القفل فوراً قبل أي await لمنع تكرار العقوبة أو القفل أو الطرد
+            if (mem.punishing.has(lockKey)) {
+                await deleteTask;
+                return true;
+            }
             mem.punishing.add(lockKey);
-            setTimeout(() => mem.punishing.delete(lockKey), 15000);
+            setTimeout(() => mem.punishing.delete(lockKey), 30000);
 
-            // 2) قفل الجروب
+            await deleteTask;
+
+            // 3) قفل الجروب
             if (botIsAdmin) {
                 await sock.groupSettingUpdate(jid, 'announcement').catch(() => {});
             }
-            // 3) إرسال العقوبة (رسالة + فيديو) مرة واحدة فقط
+            // 4) إرسال العقوبة (رسالة + فيديو) مرة واحدة فقط
             await sendPunishment(mem, sock, jid, targetId);
-            // 4) الطرد على الفور بعد إرسال العقوبة
+            // 5) الطرد على الفور
             if (botIsAdmin && targetId) {
                 await sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {});
             }
@@ -615,7 +620,6 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner,
         }
 
         if (badLink) {
-            // حذف الرابط فوراً
             const deleteTask = sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
 
             if (mem.punishing.has(lockKey)) {
@@ -637,13 +641,11 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner,
                 }).catch(() => {});
             } else {
                 mem.punishing.add(lockKey);
-                setTimeout(() => mem.punishing.delete(lockKey), 15000);
+                setTimeout(() => mem.punishing.delete(lockKey), 30000);
                 delete warnings[key];
                 saveWarnings(mem, warnings);
                 await deleteTask;
-                // إرسال العقوبة (رسالة + فيديو) مرة واحدة فقط
                 await sendPunishment(mem, sock, jid, targetId);
-                // الطرد على الفور بعد إرسال العقوبة
                 if (botIsAdmin && targetId) {
                     await sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {});
                 }

@@ -121,7 +121,8 @@ function extractAllText(c) {
     return [c.conversation, c.extendedTextMessage?.text, c.extendedTextMessage?.matchedText, c.extendedTextMessage?.canonicalUrl, c.imageMessage?.caption, c.videoMessage?.caption, c.documentMessage?.caption].filter(Boolean).join(' ');
 }
 
-const LINK_REGEX = /(https?:\/\/[^\s]+|www\.[^\s]+|chat\.whatsapp\.com\/[^\s]+|whatsapp\.com\/channel\/[^\s]+|wa\.me\/[^\s]+|t\.me\/[^\s]+|discord\.gg\/[^\s]+|bit\.ly\/[^\s]+|youtu\.be\/[^\s]+|(?:[a-z0-9-]+\.)+(?:com|net|org|io|me|co|info|xyz|tv|gg|ly|app|site|online|store|tech|shop|link|sa|ae|eg|ye|ma|iq|jo|kw|qa|om|bh|lb|sy|ps|dz|tn|ly|sd))\b/i;
+// 🔥 نمط أقوى وأشمل لالتقاط جميع الروابط
+const LINK_REGEX = /(https?:\/\/[^\s]+|www\.[^\s]+|[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/i;
 const hasLink = (text) => Boolean(text && LINK_REGEX.test(text));
 
 function hasContact(obj, depth = 0) {
@@ -345,6 +346,7 @@ module.exports.handleAdminProtection = async (sock, update, ownerPhone = '', ses
 
 module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner, sessionId = 'default') => {
     try {
+        // تجاهل الرسائل التي ليست من جروب، أو من البوت نفسه، أو من المالك
         if (!jid.endsWith('@g.us') || msg.key.fromMe || isOwner) return false;
 
         const mem = getSessionMem(sessionId);
@@ -356,16 +358,19 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner,
         const badLink = !badContact && p.linkProtection && hasLink(extractAllText(c));
         if (!badLink && !badContact) return false;
 
+        // جلب معلومات الجروب
         const metadata = await getFastGroupMetadata(mem, sock, jid);
         const senderNum = senderJid.split('@')[0].split(':')[0];
+        
+        // التحقق من أن المرسل ليس مشرفاً
         const sender = metadata.participants.find(x => {
             const xId = jidNormalizedUser(x.id || '');
             const xLid = jidNormalizedUser(x.lid || '');
             return xId === senderJid || xLid === senderJid || xId.split('@')[0] === senderNum || xLid.split('@')[0] === senderNum;
         });
-        
         if (sender && (sender.admin === 'admin' || sender.admin === 'superadmin')) return false;
 
+        // التحقق من أن البوت نفسه مشرف (ضروري للحذف والطرد)
         const botIdNum = (sock.user?.id || '').split(':')[0].split('@')[0];
         const botLidNum = (sock.user?.lid || '').split(':')[0].split('@')[0];
         const bot = metadata.participants.find(x => {
@@ -373,26 +378,43 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner,
             const pLid = (x.lid || '').split(':')[0].split('@')[0];
             return (botIdNum && (pNum === botIdNum || pLid === botIdNum)) || (botLidNum && (pNum === botLidNum || pLid === botLidNum));
         });
-        const botIsAdmin = bot?.admin === 'admin' || bot?.admin === 'superadmin';
+        
+        if (!bot || (bot.admin !== 'admin' && bot.admin !== 'superadmin')) {
+            console.log(`❌ [AutoProtection] البوت ليس مشرفاً في ${jid}. لا يمكنه حذف الرسائل أو طرد الأعضاء.`);
+            return true; // إيقاف المعالجة لمنع تنفيذ الكود كأمر
+        }
+
         const targetId = sender?.id || senderJid;
         const lockKey = `${jid}_${senderNum}`;
 
+        // تجهيز مفتاح الحذف بشكل دقيق لضمان الحذف
+        const deleteKey = {
+            remoteJid: jid,
+            fromMe: msg.key.fromMe,
+            id: msg.key.id,
+            participant: msg.key.participant || senderJid
+        };
+
+        // --- حالة جهات الاتصال: حذف -> قفل -> فيديو/رسالة -> طرد ---
         if (badContact) {
-            const deleteTask = sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
+            console.log(`⚠️ [AutoProtection] تم اكتشاف جهة اتصال من ${senderNum} في ${jid}. جاري الحذف والطرد...`);
+            const deleteTask = sock.sendMessage(jid, { delete: deleteKey }).catch(e => console.log('❌ خطأ في الحذف:', e.message));
             
             if (mem.punishing.has(lockKey)) { await deleteTask; return true; }
             mem.punishing.add(lockKey);
             setTimeout(() => mem.punishing.delete(lockKey), 30000);
 
             await deleteTask;
-            if (botIsAdmin) await sock.groupSettingUpdate(jid, 'announcement').catch(() => {});
+            await sock.groupSettingUpdate(jid, 'announcement').catch(() => {});
             await sendPunishment(mem, sock, jid, targetId);
-            if (botIsAdmin && targetId) await sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {});
+            await sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {});
             return true;
         }
 
+        // --- حالة الروابط: تحذير 3 مرات ثم طرد ---
         if (badLink) {
-            const deleteTask = sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
+            console.log(`⚠️ [AutoProtection] تم اكتشاف رابط من ${senderNum} في ${jid}. جاري الحذف...`);
+            const deleteTask = sock.sendMessage(jid, { delete: deleteKey }).catch(e => console.log('❌ خطأ في الحذف:', e.message));
             
             if (mem.punishing.has(lockKey)) { await deleteTask; return true; }
             
@@ -409,16 +431,20 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner,
                     mentions: [targetId]
                 }).catch(() => {});
             } else {
+                console.log(`⛔ [AutoProtection] تم استنفاد التحذيرات لـ ${senderNum}. جاري الطرد...`);
                 mem.punishing.add(lockKey);
                 setTimeout(() => mem.punishing.delete(lockKey), 30000);
                 delete warnings[key];
                 saveWarnings(mem, warnings);
                 await deleteTask;
                 await sendPunishment(mem, sock, jid, targetId);
-                if (botIsAdmin && targetId) await sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {});
+                await sock.groupParticipantsUpdate(jid, [targetId], 'remove').catch(() => {});
             }
             return true;
         }
         return false;
-    } catch { return false; }
+    } catch (e) {
+        console.error('❌ [AutoProtection] خطأ:', e.message);
+        return false;
+    }
 };

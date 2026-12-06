@@ -1,12 +1,23 @@
+const express = require('express'); // ✅ إضافة السيرفر
 const fs = require('fs');
 const path = require('path');
 
+// ✅ حماية البوت من الانهيار المفاجئ
+process.on('uncaughtException', (err) => {
+    console.error('⚠️ خطأ غير معالج (تم منع الانهيار):', err.message);
+});
+process.on('unhandledRejection', (reason, promise) => {
+    console.error('⚠️ وعد مرفوض غير معالج:', reason);
+});
+
+// 🔧 fallback من gifted-baileys إلى @whiskeysockets/baileys
 let jidNormalizedUser;
 try {
     ({ jidNormalizedUser } = require('gifted-baileys'));
 } catch (e) {
     try {
         ({ jidNormalizedUser } = require('@whiskeysockets/baileys'));
+        console.log('⚠️ gifted-baileys not found, using @whiskeysockets/baileys');
     } catch (e2) {
         jidNormalizedUser = (j) => j;
     }
@@ -50,11 +61,18 @@ function getSessionStore(sessionId) {
     }
 
     const store = {
-        id, dir,
+        id,
+        dir,
         getAccess: () => access,
-        saveAccess: (data) => { access = data; fs.promises.writeFile(accessFile, JSON.stringify(data, null, 2)).catch(() => {}); },
+        saveAccess: (data) => {
+            access = data;
+            fs.promises.writeFile(accessFile, JSON.stringify(data, null, 2)).catch(() => {});
+        },
         getProtection: () => protection,
-        saveProtection: (data) => { protection = data; fs.promises.writeFile(protectionFile, JSON.stringify(data, null, 2)).catch(() => {}); }
+        saveProtection: (data) => {
+            protection = data;
+            fs.promises.writeFile(protectionFile, JSON.stringify(data, null, 2)).catch(() => {});
+        }
     };
 
     sessionStores.set(id, store);
@@ -80,7 +98,9 @@ function loadCommands() {
                     for (const alias of cmd.aliases) commandsMap.set(alias.toLowerCase(), cmd);
                 }
             }
-        } catch (err) {}
+        } catch (err) {
+            console.error(`⚠️ Failed to load ${file}:`, err.message);
+        }
     }
 }
 loadCommands();
@@ -197,11 +217,19 @@ function attachHandlers(sock, ownerPhone = '') {
                         continue;
                     }
 
-                    const protectionCmds = ['sections', 'اقسام', 'أقسام', 'sec_protection', 'حماية', 'الحماية', 'on', 'off', 'all', 'self', 'mes', 'ved', 'add', 'see', 'remove', 'can', 'see2', 'remove2'];
+                    const protectionCmds = [
+                        'sections', 'اقسام', 'أقسام', 'sec_protection', 'حماية', 'الحماية',
+                        'on', 'off', 'all', 'self', 'mes', 'ved',
+                        'add', 'see', 'remove', 'can', 'see2', 'remove2'
+                    ];
 
                     if (protectionCmds.includes(command)) {
                         try {
-                            await protectionCommand(sock, msg, command, args, remoteJid, senderJid, isOwner, formatMsg, store.getAccess, store.saveAccess, store.getProtection, store.saveProtection, isAdmin, isVip, ownerNum, sessionId);
+                            await protectionCommand(
+                                sock, msg, command, args, remoteJid, senderJid, isOwner,
+                                formatMsg, store.getAccess, store.saveAccess, store.getProtection, store.saveProtection,
+                                isAdmin, isVip, ownerNum, sessionId
+                            );
                         } catch (e) {}
                         continue;
                     }
@@ -209,7 +237,10 @@ function attachHandlers(sock, ownerPhone = '') {
                     const cmdObj = commandsMap.get(command);
                     if (cmdObj) {
                         try {
-                            await cmdObj.execute({ sock, msg, from: remoteJid, sender: senderJid, args, text: cleanText, isOwner, isAdmin, isVip, canManage, sessionId });
+                            await cmdObj.execute({
+                                sock, msg, from: remoteJid, sender: senderJid,
+                                args, text: cleanText, isOwner, isAdmin, isVip, canManage, sessionId
+                            });
                         } catch (err) {}
                     }
                 } catch (innerErr) {}
@@ -219,3 +250,28 @@ function attachHandlers(sock, ownerPhone = '') {
 }
 
 module.exports = { attachHandlers };
+
+// ==========================================
+// 🚀 قسم التشغيل والسيرفر (لمنع Exit code 0)
+// ==========================================
+const app = express();
+const PORT = process.env.PORT || 3000;
+
+app.get('/', (req, res) => res.send('Venar Bot is Running!'));
+app.get('/health', (req, res) => res.status(200).send('OK'));
+
+app.listen(PORT, '0.0.0.0', () => {
+    console.log(`🌐 Web server running on port ${PORT}`);
+});
+
+try {
+    require('./telegram');
+    console.log('✅ Telegram module loaded successfully.');
+} catch (error) {
+    console.error('❌ Failed to load Telegram module:', error.message);
+}
+
+// إبقاء العملية نشطة دائماً
+setInterval(() => {
+    console.log('🔄 Keep-alive ping');
+}, 1000 * 60 * 60); 

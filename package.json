@@ -1,21 +1,18 @@
 {
   "name": "venar-bot",
   "version": "2.0.0",
-  "main": "bot.js",
-  "scripts": {
-    "start": "node bot.js"
+  "main": "index.js",
+  "engines": {
+    "node": ">=20.0.0"
   },
-  "allowScripts": {
-    "sharp": true,
-    "protobufjs": true
+  "scripts": {
+    "start": "node index.js"
   },
   "dependencies": {
-    "axios": "^1.7.0",
+    "@whiskeysockets/baileys": "latest",
+    "express": "^4.19.2",
     "gifted-baileys": "latest",
     "gifted-btns": "latest",
-    "openai": "^4.52.0",
-    "pino": "^9.0.0",
-    "sharp": "^0.33.0",
-    "wa-sticker-formatter": "^4.4.4"
+    "pino": "^9.0.0"
   }
 }

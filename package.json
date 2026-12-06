@@ -8,14 +8,9 @@
   "scripts": {
     "start": "node index.js"
   },
-  "allowScripts": {
-    "protobufjs": true
-  },
   "dependencies": {
-    "@whiskeysockets/baileys": "latest",
+    "@whiskeysockets/baileys": "^7.0.0-rc.13",
     "express": "^4.19.2",
-    "gifted-baileys": "latest",
-    "gifted-btns": "latest",
     "pino": "^9.0.0"
   }
 }

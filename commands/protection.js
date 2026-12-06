@@ -358,16 +358,36 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner,
         const badLink = !badContact && p.linkProtection && hasLink(extractAllText(c));
         if (!badLink && !badContact) return false;
 
-        // جلب معلومات الجروب
-        const metadata = await getFastGroupMetadata(mem, sock, jid);
+        // جلب معلومات الجروب والتحقق الدقيق من المشرفين
         const senderNum = senderJid.split('@')[0].split(':')[0];
-        
-        // التحقق من أن المرسل ليس مشرفاً
-        const sender = metadata.participants.find(x => {
-            const xId = jidNormalizedUser(x.id || '');
-            const xLid = jidNormalizedUser(x.lid || '');
-            return xId === senderJid || xLid === senderJid || xId.split('@')[0] === senderNum || xLid.split('@')[0] === senderNum;
+        const senderIds = new Set(
+            [senderJid, msg.key.participant, msg.key.participantAlt]
+                .filter(Boolean)
+                .flatMap(id => {
+                    const norm = jidNormalizedUser(id);
+                    const num = norm.split('@')[0].split(':')[0];
+                    return [norm, num];
+                })
+        );
+
+        const findSender = (meta) => meta.participants.find(x => {
+            const ids = [x.id, x.lid, x.phoneNumber].filter(Boolean).flatMap(id => {
+                const norm = jidNormalizedUser(id);
+                const num = norm.split('@')[0].split(':')[0];
+                return [norm, num];
+            });
+            return ids.some(id => senderIds.has(id));
         });
+
+        let metadata = await getFastGroupMetadata(mem, sock, jid);
+        let sender = findSender(metadata);
+        if (!sender || (sender.admin !== 'admin' && sender.admin !== 'superadmin')) {
+            try {
+                metadata = await getFastGroupMetadata(mem, sock, jid, true);
+                sender = findSender(metadata);
+            } catch {}
+        }
+        // السماح للمشرفين بإرسال الروابط وجهات الاتصال
         if (sender && (sender.admin === 'admin' || sender.admin === 'superadmin')) return false;
 
         // التحقق من أن البوت نفسه مشرف (ضروري للحذف والطرد)

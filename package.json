@@ -2,11 +2,14 @@
   "name": "venar-bot",
   "version": "1.0.0",
   "main": "index.js",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "start": "node index.js"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "6.7.18",
+    "@whiskeysockets/baileys": "6.7.24",
     "express": "^4.19.2",
     "pino": "^9.0.0"
   }

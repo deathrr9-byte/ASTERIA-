@@ -2,15 +2,12 @@ const fs = require('fs');
 const path = require('path');
 const pino = require('pino');
 
-let Baileys;
-try { Baileys = require('gifted-baileys'); } catch (e) { Baileys = require('@whiskeysockets/baileys'); }
-const { downloadMediaMessage, normalizeMessageContent, jidNormalizedUser } = Baileys;
-
-let sendInteractiveMessage = null;
-try { ({ sendInteractiveMessage } = require('gifted-btns')); } catch (e) {}
+const baileys = require('@whiskeysockets/baileys');
+const { downloadMediaMessage, normalizeMessageContent, jidNormalizedUser } = baileys;
 
 const BOT_NAME = '⏤͟͟͞͞𝑽𝑬𝑵𝑨𝑹↯⃝❄️';
 const ZAKH = '⎈━━═☾• ❮❄️❯ •☽═━━⎈';
+const SIGNATURE = '𝑽𝑬𝑵𝑨𝑹';
 const CACHE_TTL = 10 * 60 * 1000;
 
 const sessionsMem = new Map();
@@ -51,7 +48,7 @@ function getSessionMem(sessionId = 'default') {
     return mem;
 }
 
-const decorated = (text) => `${ZAKH}\n${BOT_NAME}\n\n${text}\n\n${ZAKH}`.split('\n').map(l => `> ${l}`).join('\n');
+const decorated = (text) => `${ZAKH}\n${BOT_NAME}\n\n${text}\n\n${ZAKH}\n${SIGNATURE}`.split('\n').map(l => l.startsWith('>') ? l : `> ${l}`).join('\n');
 const saveVipList = (mem, list) => { mem.vip = list; fs.promises.writeFile(mem.files.vip, JSON.stringify(list, null, 2), 'utf8').catch(() => {}); };
 const saveCanList = (mem, list) => { mem.can = list; fs.promises.writeFile(mem.files.can, JSON.stringify(list, null, 2), 'utf8').catch(() => {}); };
 const saveWarnings = (mem, w) => { mem.warnings = w; fs.promises.writeFile(mem.files.warnings, JSON.stringify(w, null, 2), 'utf8').catch(() => {}); };
@@ -137,40 +134,17 @@ function hasContact(obj, depth = 0) {
 async function showProtection(mem, sock, jid, msg, getProtection) {
     const p = getProtection();
     mem.protection = p;
-    const buttons = [{
-        name: 'single_select',
-        buttonParamsJson: JSON.stringify({
-            title: '🛡️ Protection Panel',
-            sections: [{
-                title: 'Protection & Access Controls',
-                rows: [
-                    { header: 'Enable', title: '🟢 Enable Full Protection', description: 'Anti-Link & Anti-Contact (.on)', id: '.on' },
-                    { header: 'Disable', title: '🔴 Disable Full Protection', description: 'Turn off all protection (.off)', id: '.off' },
-                    { header: 'Video', title: '🎬 Save Circle Video', description: 'Reply to a video with .ved', id: '.ved' },
-                    { header: 'Message', title: '📝 Set Punishment Text', description: 'Use .mes followed by text', id: '.mes' },
-                    { header: 'Access', title: '👥 Admins Mode (ALL)', description: 'Allow group admins to manage (.all)', id: '.all' },
-                    { header: 'Access', title: '👑 Owner Mode (SELF)', description: 'Restrict control to owner only (.self)', id: '.self' },
-                    { header: 'VIP', title: '⭐ Add VIP User (.add)', description: 'Mention/Reply to grant access', id: '.add' },
-                    { header: 'VIP', title: '📋 Show VIP List (.see)', description: 'View numbered VIP list', id: '.see' },
-                    { header: 'Admin Trust', title: '🛡️ Trust Admin (.can)', description: 'Allow user to promote/demote admins', id: '.can' },
-                    { header: 'Admin Trust', title: '📋 Show Trusted List (.see2)', description: 'View numbered trusted managers', id: '.see2' }
-                ]
-            }]
-        })
-    }];
-
+    
     const textPayload = decorated(
         `_『 🛡️ VENAR PROTECTION SYSTEM 』_\n\n` +
         `🔗 _Anti-Link:_ *${p.linkProtection ? 'Active 🟢' : 'Disabled 🔴'}*\n` +
         `👤 _Anti-Contact:_ *${p.contactProtection ? 'Active 🟢' : 'Disabled 🔴'}*\n` +
         `🛡️ _Anti-Promote/Demote:_ *${p.linkProtection ? 'Active 🟢' : 'Disabled 🔴'}*\n\n` +
         `🗑️ _Remove VIP:_ *.remove*\n🗑️ _Remove Trusted:_ *.remove2*\n\n` +
-        `_Select an option from the panel below._`
+        `_Select an option from the menu._`
     );
 
-    if (!sendInteractiveMessage) return sock.sendMessage(jid, { text: textPayload + '\n\n_📂 Sections: .on | .off | .ved | .mes | .add | .see_' }, { quoted: msg });
-    try { return await sendInteractiveMessage(sock, jid, { text: textPayload, footer: BOT_NAME, interactiveButtons: buttons }, { quoted: msg }); }
-    catch (e) { return sock.sendMessage(jid, { text: textPayload }, { quoted: msg }); }
+    return sock.sendMessage(jid, { text: textPayload }, { quoted: msg });
 }
 
 async function sendPunishment(mem, sock, jid, mentionJid, customText) {
@@ -403,7 +377,6 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner,
         const targetId = sender?.id || senderJid;
         const lockKey = `${jid}_${senderNum}`;
 
-        // --- حالة جهات الاتصال: حذف -> قفل -> فيديو/رسالة -> طرد ---
         if (badContact) {
             const deleteTask = sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
             
@@ -418,7 +391,6 @@ module.exports.handleAutoProtection = async (sock, msg, jid, senderJid, isOwner,
             return true;
         }
 
-        // --- حالة الروابط: تحذير 3 مرات ثم طرد ---
         if (badLink) {
             const deleteTask = sock.sendMessage(jid, { delete: msg.key }).catch(() => {});
             

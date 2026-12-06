@@ -12,7 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const { attachHandlers } = require('./index');
 
-const TOKEN = '8825788495:AAEr_U0uZd9xBulwvTRkkIFR9OwFU-RNeYc';
+const TOKEN = '8825788495:AAEr_U0uZd9xBulwvTRkkIFR9OwFU-RNeYc'; // تأكد من التوكن الخاص بك
 const API = `https://api.telegram.org/bot${TOKEN}`;
 const MAX_USERS = 5;
 const SESSIONS_ROOT = path.join(__dirname, 'tg_sessions');
@@ -38,7 +38,6 @@ function getZarfImage() {
     const paths = [
         path.join(__dirname, 'zarf.jpg'),
         path.join(__dirname, 'MyBot', 'zarf.jpg'),
-        '/storage/emulated/0/MyBot/zarf.jpg',
         path.join(process.cwd(), 'zarf.jpg')
     ];
     for (const p of paths) if (fs.existsSync(p)) return p;
@@ -56,27 +55,16 @@ async function tgCall(method, body) {
     } catch { return { ok: false }; }
 }
 
-const MAIN_CAPTION =
-`✨ ⎈━━═☾• ❮❄️ V E N A R ❄️❯ •☽═━━⎈ ✨
-
-👋 Welcome to Venar Bot
-🔥 The ultimate WhatsApp management tool.
-
-👇 Please click the "Link WhatsApp Account" button below to get started. 🥂`;
+const MAIN_CAPTION = `✨ ⎈━━═☾• ❮❄️ V E N A R ❄️❯ •☽═━━⎈ ✨\n\n👋 Welcome to Venar Bot\n🔥 The ultimate WhatsApp management tool.\n\n👇 Please click the "Link WhatsApp Account" button below to get started. 🥂`;
 
 const MAIN_KEYBOARD = {
     inline_keyboard: [
         [{ text: '🔗 Link WhatsApp Account 🔗', callback_data: 'link_wa' }],
-        [
-            { text: '📊 Bot Status', callback_data: 'bot_status' },
-            { text: '💡 Help', callback_data: 'bot_help' }
-        ]
+        [{ text: '📊 Bot Status', callback_data: 'bot_status' }, { text: '💡 Help', callback_data: 'bot_help' }]
     ]
 };
 
-const BACK_KEYBOARD = {
-    inline_keyboard: [[{ text: '🔙 Back to Main Menu', callback_data: 'main_menu' }]]
-};
+const BACK_KEYBOARD = { inline_keyboard: [[{ text: '🔙 Back to Main Menu', callback_data: 'main_menu' }]] };
 
 async function sendPhotoMenu(chatId) {
     const imgPath = getZarfImage();
@@ -88,8 +76,7 @@ async function sendPhotoMenu(chatId) {
             form.append('reply_markup', JSON.stringify(MAIN_KEYBOARD));
             form.append('photo', new Blob([fs.readFileSync(imgPath)], { type: 'image/jpeg' }), 'zarf.jpg');
             const res = await fetch(`${API}/sendPhoto`, { method: 'POST', body: form });
-            const data = await res.json();
-            if (data.ok) return data;
+            if ((await res.json()).ok) return;
         } catch {}
     }
     return tgCall('sendMessage', { chat_id: chatId, text: MAIN_CAPTION, reply_markup: MAIN_KEYBOARD });
@@ -97,9 +84,7 @@ async function sendPhotoMenu(chatId) {
 
 async function editSmooth(chatId, messageId, isPhoto, text, reply_markup) {
     const method = isPhoto ? 'editMessageCaption' : 'editMessageText';
-    const payload = isPhoto
-        ? { chat_id: chatId, message_id: messageId, caption: text, reply_markup }
-        : { chat_id: chatId, message_id: messageId, text, reply_markup };
+    const payload = isPhoto ? { chat_id: chatId, message_id: messageId, caption: text, reply_markup } : { chat_id: chatId, message_id: messageId, text, reply_markup };
     return tgCall(method, payload);
 }
 
@@ -119,8 +104,6 @@ async function connectUserSession(phone, chatId, loadingId, isRetry = false) {
 
     activeSockets.set(phone, sock);
     sock.ev.on('creds.update', saveCreds);
-
-    // تفعيل الأوامر والحماية لهذا الحساب المربوط
     attachHandlers(sock, phone);
 
     let expireTimer = null;
@@ -130,34 +113,19 @@ async function connectUserSession(phone, chatId, loadingId, isRetry = false) {
         try {
             const code = await sock.requestPairingCode(phone);
             const formatted = code?.match(/.{1,4}/g)?.join('-') || code;
-            const codeText =
-`✨ ⎈━━═☾• ❮❄️ C O D E ❄️❯ •☽═━━⎈ ✨
-
-🔑 Your Pairing Code:
-\`${formatted}\`
-
-📱 Number: +${phone}
-⏰ Valid for 2 minutes.
-
-Open WhatsApp > Linked Devices > Link with phone number.`;
-
-            if (loadingId) {
-                await tgCall('editMessageText', { chat_id: chatId, message_id: loadingId, text: codeText, parse_mode: 'Markdown' });
-            } else {
-                await tgCall('sendMessage', { chat_id: chatId, text: codeText, parse_mode: 'Markdown' });
-            }
+            const codeText = `✨ ⎈━━═☾• ❮❄️ C O D E ❄️❯ •☽═━━⎈ ✨\n\n🔑 Your Pairing Code:\n\`${formatted}\`\n\n📱 Number: +${phone}\n⏰ Valid for 2 minutes.`;
+            if (loadingId) await tgCall('editMessageText', { chat_id: chatId, message_id: loadingId, text: codeText, parse_mode: 'Markdown' });
+            else await tgCall('sendMessage', { chat_id: chatId, text: codeText, parse_mode: 'Markdown' });
 
             expireTimer = setTimeout(() => {
                 if (!state.creds.registered) {
                     try { sock.end(); } catch {}
                     activeSockets.delete(phone);
-                    tgCall('sendMessage', { chat_id: chatId, text: `⏰ Pairing code for +${phone} expired. Please try again.` });
+                    tgCall('sendMessage', { chat_id: chatId, text: `⏰ Pairing code for +${phone} expired.` });
                 }
             }, 2 * 60 * 1000);
         } catch (err) {
-            if (loadingId) {
-                await tgCall('editMessageText', { chat_id: chatId, message_id: loadingId, text: `❌ Failed: ${err.message}` });
-            }
+            if (loadingId) await tgCall('editMessageText', { chat_id: chatId, message_id: loadingId, text: `❌ Failed: ${err.message}` });
             return;
         }
     }
@@ -165,14 +133,11 @@ Open WhatsApp > Linked Devices > Link with phone number.`;
     sock.ev.on('connection.update', async ({ connection, lastDisconnect }) => {
         if (connection === 'open') {
             if (expireTimer) clearTimeout(expireTimer);
-            console.log(`✅ WhatsApp Connected: +${phone}`);
             if (chatId) {
                 let list = getLinked().filter(u => u.phone !== phone && u.chatId !== chatId);
                 list.push({ chatId, phone, connectedAt: Date.now() });
                 saveLinked(list);
-                if (!isRetry) {
-                    await tgCall('sendMessage', { chat_id: chatId, text: `✅ WhatsApp account +${phone} linked and ready! Try sending .menu` });
-                }
+                if (!isRetry) await tgCall('sendMessage', { chat_id: chatId, text: `✅ WhatsApp account +${phone} linked! Try sending .menu` });
             }
         }
 
@@ -182,8 +147,8 @@ Open WhatsApp > Linked Devices > Link with phone number.`;
                 if (expireTimer) clearTimeout(expireTimer);
                 activeSockets.delete(phone);
                 saveLinked(getLinked().filter(u => u.phone !== phone));
-            } else if (statusCode === 515 || state.creds.registered) {
-                setTimeout(() => connectUserSession(phone, chatId, null, true), 2000);
+            } else {
+                setTimeout(() => connectUserSession(phone, chatId, null, true), 3000);
             }
         }
     });
@@ -201,46 +166,20 @@ async function handleCallback(query) {
         waitingPhone.delete(chatId);
         return editSmooth(chatId, msgId, isPhoto, MAIN_CAPTION, MAIN_KEYBOARD);
     }
-
     if (data === 'bot_status') {
         const linked = getLinked();
-        const uptimeMin = Math.floor(process.uptime() / 60);
-        const statusText =
-`✨ ⎈━━═☾• ❮❄️ S T A T U S ❄️❯ •☽═━━⎈ ✨
-
-🟢 System Status: Online
-👥 Linked Accounts: ${linked.length} / ${MAX_USERS}
-⚡ Slots Available: ${Math.max(0, MAX_USERS - linked.length)}
-⏱️ Uptime: ${uptimeMin} min`;
-        return editSmooth(chatId, msgId, isPhoto, statusText, BACK_KEYBOARD);
+        return editSmooth(chatId, msgId, isPhoto, `✨ S T A T U S ✨\n\n🟢 Online\n👥 Linked: ${linked.length} / ${MAX_USERS}\n⚡ Slots: ${Math.max(0, MAX_USERS - linked.length)}`, BACK_KEYBOARD);
     }
-
     if (data === 'bot_help') {
-        const helpText =
-`✨ ⎈━━═☾• ❮❄️ H E L P ❄️❯ •☽═━━⎈ ✨
-
-📌 How to Link WhatsApp:
-1. Click "Link WhatsApp Account".
-2. Send your phone number with country code (digits only, e.g. 967714267077).
-3. Enter the 8-digit code in WhatsApp > Linked Devices within 2 minutes.`;
-        return editSmooth(chatId, msgId, isPhoto, helpText, BACK_KEYBOARD);
+        return editSmooth(chatId, msgId, isPhoto, `✨ H E L P ✨\n\n1. Click "Link Account".\n2. Send phone number (e.g., 967714267077).\n3. Enter code in WhatsApp.`, BACK_KEYBOARD);
     }
-
     if (data === 'link_wa') {
         const linked = getLinked();
-        const alreadyLinked = linked.find(u => u.chatId === chatId);
-        if (!alreadyLinked && linked.length >= MAX_USERS) {
-            return editSmooth(chatId, msgId, isPhoto, `❌ Maximum limit reached (${MAX_USERS}/${MAX_USERS} users).`, BACK_KEYBOARD);
+        if (!linked.find(u => u.chatId === chatId) && linked.length >= MAX_USERS) {
+            return editSmooth(chatId, msgId, isPhoto, `❌ Maximum limit reached (${MAX_USERS}/${MAX_USERS}).`, BACK_KEYBOARD);
         }
         waitingPhone.set(chatId, { msgId, isPhoto });
-        const promptText =
-`✨ ⎈━━═☾• ❮❄️ L I N K ❄️❯ •☽═━━⎈ ✨
-
-📱 Send your WhatsApp phone number with country code.
-Example: 967714267077
-
-⚠️ Digits only, without "+" or spaces.`;
-        return editSmooth(chatId, msgId, isPhoto, promptText, BACK_KEYBOARD);
+        return editSmooth(chatId, msgId, isPhoto, `✨ L I N K ✨\n\n📱 Send your WhatsApp phone number with country code.\nExample: 967714267077`, BACK_KEYBOARD);
     }
 }
 
@@ -253,7 +192,6 @@ async function handleMessage(msg) {
         waitingPhone.delete(chatId);
         return sendPhotoMenu(chatId);
     }
-
     if (text.startsWith('/') || !waitingPhone.has(chatId)) return;
 
     const phone = text.replace(/\D/g, '');
@@ -262,8 +200,7 @@ async function handleMessage(msg) {
     }
 
     const linked = getLinked();
-    const already = linked.find(u => u.phone === phone || u.chatId === chatId);
-    if (!already && linked.length >= MAX_USERS) {
+    if (!linked.find(u => u.phone === phone || u.chatId === chatId) && linked.length >= MAX_USERS) {
         waitingPhone.delete(chatId);
         return tgCall('sendMessage', { chat_id: chatId, text: `❌ Limit reached (${MAX_USERS}/${MAX_USERS}).` });
     }
@@ -271,12 +208,11 @@ async function handleMessage(msg) {
     waitingPhone.delete(chatId);
     const loading = await tgCall('sendMessage', { chat_id: chatId, text: `⚡ Generating pairing code for +${phone}...` });
     const sessionDir = path.join(SESSIONS_ROOT, phone);
-    if (fs.existsSync(sessionDir)) fs.rmSync(sessionDir, { recursive: true, force: true });
+    if (fs.existsSync(sessionDir)) { try { fs.rmSync(sessionDir, { recursive: true, force: true }); } catch (e) {} }
 
     await connectUserSession(phone, chatId, loading?.result?.message_id, false);
 }
 
-// إعادة تشغيل جميع الحسابات المربوطة مسبقاً عند بدء السيرفر
 for (const user of getLinked()) {
     if (user.phone && fs.existsSync(path.join(SESSIONS_ROOT, user.phone))) {
         connectUserSession(user.phone, user.chatId, null, true).catch(() => {});
@@ -301,6 +237,5 @@ async function pollTelegram() {
         }
     }
 }
-
 console.log('🤖 Telegram Bot is running...');
 pollTelegram();

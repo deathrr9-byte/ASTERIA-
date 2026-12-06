@@ -2,9 +2,7 @@ const fs = require('fs');
 const path = require('path');
 
 let sendInteractiveMessage = null;
-try {
-    ({ sendInteractiveMessage } = require('gifted-btns'));
-} catch (e) {}
+try { ({ sendInteractiveMessage } = require('gifted-btns')); } catch (e) {}
 
 const BOT_NAME = '⏤͟͟͞͞𝑽𝑬𝑵𝑨𝑹↯⃝❄️';
 
@@ -13,10 +11,7 @@ let zarfCache = null, zarfPathCache = null, zarfChecked = false;
 function getZarfImage() {
     if (zarfChecked) return { buffer: zarfCache, filePath: zarfPathCache };
     zarfChecked = true;
-    const paths = [
-        path.join(__dirname, '../zarf.jpg'), path.join(__dirname, '../zarf.png'),
-        path.join(process.cwd(), 'zarf.jpg'), path.join(process.cwd(), 'zarf.png')
-    ];
+    const paths = [path.join(__dirname, '../zarf.jpg'), path.join(__dirname, '../zarf.png'), path.join(process.cwd(), 'zarf.jpg'), path.join(process.cwd(), 'zarf.png')];
     for (const p of paths) {
         if (fs.existsSync(p)) {
             try {

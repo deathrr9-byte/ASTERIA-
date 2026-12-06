@@ -1,13 +1,12 @@
 {
   "name": "venar-bot",
   "version": "1.0.0",
-  "description": "Venar WhatsApp & Telegram Bot",
   "main": "index.js",
   "scripts": {
     "start": "node index.js"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.18",
+    "@whiskeysockets/baileys": "6.7.18",
     "express": "^4.19.2",
     "pino": "^9.0.0"
   }

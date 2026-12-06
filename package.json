@@ -5,6 +5,10 @@
   "scripts": {
     "start": "node bot.js"
   },
+  "allowScripts": {
+    "sharp": true,
+    "protobufjs": true
+  },
   "dependencies": {
     "axios": "^1.7.0",
     "gifted-baileys": "latest",

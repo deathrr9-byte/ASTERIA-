@@ -11,7 +11,6 @@ try {
         console.log('⚠️ gifted-baileys not found, using @whiskeysockets/baileys');
     } catch (e2) {
         jidNormalizedUser = (j) => j;
-        console.warn('⚠️ No baileys package found, jidNormalizedUser is identity');
     }
 }
 
@@ -26,7 +25,7 @@ function formatMsg(text) {
     return full.split('\n').map(line => `> ${line}`).join('\n');
 }
 
-// مخزن معزول لكل جلسة (كل رقم له ملفاته وكاش خاص به)
+// مخزن معزول لكل جلسة
 const sessionStores = new Map();
 
 function getSessionStore(sessionId) {
@@ -95,34 +94,24 @@ function loadCommands() {
             console.error(`⚠️ Failed to load ${file}:`, err.message);
         }
     }
-    console.log(`✅ Loaded ${commandsMap.size} extra commands.`);
 }
 loadCommands();
 
-// 🔧 إصلاح: منع إرفاق نفس السوكيت أكثر من مرة (كان يُرفق مرتين → ردود مكررة)
 const attachedSockets = new WeakSet();
 
 function attachHandlers(sock, ownerPhone = '') {
-    if (attachedSockets.has(sock)) {
-        console.log(`⚠️ [handler] attachHandlers skipped — already attached for this socket`);
-        return;
-    }
+    if (attachedSockets.has(sock)) return;
     attachedSockets.add(sock);
 
     const sessionId = String(ownerPhone || 'default').replace(/\D/g, '') || 'default';
     const store = getSessionStore(sessionId);
 
-    console.log(`🔧 [handler] attachHandlers → session: ${sessionId}, owner: ${ownerPhone || 'unknown'}`);
-
-    // حماية رفع وسحب الإشراف معزولة لهذه الجلسة
     sock.ev.on('group-participants.update', async (update) => {
         try {
             if (typeof protectionCommand.handleAdminProtection === 'function') {
                 await protectionCommand.handleAdminProtection(sock, update, ownerPhone, sessionId);
             }
-        } catch (e) {
-            console.error('❌ [handler] adminProtection error:', e.message);
-        }
+        } catch (e) {}
     });
 
     sock.ev.on('messages.upsert', async (m) => {
@@ -132,7 +121,6 @@ function attachHandlers(sock, ownerPhone = '') {
             for (const msg of m.messages) {
                 try {
                     if (!msg.message) continue;
-
                     const remoteJid = msg.key.remoteJid;
                     if (!remoteJid || remoteJid === 'status@broadcast') continue;
 
@@ -164,7 +152,7 @@ function attachHandlers(sock, ownerPhone = '') {
                         if (wasDeleted) continue;
                     }
 
-                    // 2) استخراج النص أو زر القائمة
+                    // 2) استخراج النص
                     const nativeParams = msg.message.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson;
                     let nativeButtonId = '';
                     if (nativeParams) {
@@ -189,14 +177,13 @@ function attachHandlers(sock, ownerPhone = '') {
 
                     const text = rawText.trim();
                     if (!text) continue;
-
                     if (text.startsWith(`> ${ZAKH}`) || text.startsWith(ZAKH)) continue;
 
                     const isCommand = text.startsWith('.');
                     const cleanText = isCommand ? text.slice(1).trim() : (buttonId ? buttonId.replace(/^\./, '').trim() : '');
                     if (!cleanText) continue;
 
-                    // 3) التحقق من VIP أو الإشراف
+                    // 3) التحقق من الصلاحيات
                     const isVip = typeof protectionCommand.isVipUser === 'function'
                         ? await protectionCommand.isVipUser(sock, remoteJid, senderNumber, altNumber, sessionId)
                         : false;
@@ -223,9 +210,7 @@ function attachHandlers(sock, ownerPhone = '') {
                     if (command === 'menu' || command === 'اوامر' || command === 'أوامر') {
                         try {
                             await menuCommand(sock, msg, remoteJid, isOwner, formatMsg, ownerNum);
-                        } catch (e) {
-                            console.error('❌ [handler] menu error:', e.message);
-                        }
+                        } catch (e) {}
                         continue;
                     }
 
@@ -242,9 +227,7 @@ function attachHandlers(sock, ownerPhone = '') {
                                 formatMsg, store.getAccess, store.saveAccess, store.getProtection, store.saveProtection,
                                 isAdmin, isVip, ownerNum, sessionId
                             );
-                        } catch (e) {
-                            console.error(`❌ [handler] protection cmd "${command}" error:`, e.message);
-                        }
+                        } catch (e) {}
                         continue;
                     }
 
@@ -255,27 +238,12 @@ function attachHandlers(sock, ownerPhone = '') {
                                 sock, msg, from: remoteJid, sender: senderJid,
                                 args, text: cleanText, isOwner, isAdmin, isVip, canManage, sessionId
                             });
-                        } catch (err) {
-                            console.error(`❌ Error in ${command}:`, err.message);
-                        }
+                        } catch (err) {}
                     }
-                } catch (innerErr) {
-                    console.error('❌ [handler] message processing error:', innerErr.message);
-                }
+                } catch (innerErr) {}
             }
-        } catch (outerErr) {
-            console.error('❌ [handler] messages.upsert error:', outerErr.message);
-        }
+        } catch (outerErr) {}
     });
-
-    console.log(`✅ [handler] messages.upsert listener attached for session ${sessionId}`);
 }
 
 module.exports = { attachHandlers };
-
-try {
-    require('./telegram');
-} catch (e) {
-    console.error('❌ [handler] failed to load telegram.js:', e.message);
-    console.error('   Stack:', e.stack);
-}

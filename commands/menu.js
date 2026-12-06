@@ -1,10 +1,9 @@
 const fs = require('fs');
 const path = require('path');
 
-let sendInteractiveMessage = null;
-try { ({ sendInteractiveMessage } = require('gifted-btns')); } catch (e) {}
-
 const BOT_NAME = '⏤͟͟͞͞𝑽𝑬𝑵𝑨𝑹↯⃝❄️';
+const ZAKH = '⎈━━═☾• ❮❄️❯ •☽═━━⎈';
+const SIGNATURE = '𝑽𝑬𝑵𝑨𝑹';
 
 let zarfCache = null, zarfPathCache = null, zarfChecked = false;
 
@@ -24,28 +23,26 @@ function getZarfImage() {
 }
 
 async function menuCommand(sock, msg, remoteJid, isOwner, formatMsg, ownerNum = '') {
-    const linkedOwner = ownerNum || (sock.user?.id || '').split(':')[0].split('@')[0] || '';
-    const menuText = formatMsg(
-        `_『 OWNER 👑 』_\n` + (linkedOwner ? `_+${linkedOwner}_\n\n` : '\n') +
-        `_Welcome to the VENAR Control System._\n_Tap the button below to access the sections._`
-    );
+    const menuText = 
+        `> *『 VENAR BOT MENU 』*\n> \n` +
+        `> *🛡️ PROTECTION SYSTEM*\n` +
+        `> > \`.sections\` | \`.on\` | \`.off\`\n` +
+        `> > \`.mes\` | \`.ved\`\n> \n` +
+        `> *👑 OWNER & ACCESS*\n` +
+        `> > \`.self\` | \`.all\`\n` +
+        `> > \`.add\` | \`.see\` | \`.remove\`\n` +
+        `> > \`.can\` | \`.see2\` | \`.remove2\`\n> \n` +
+        `> *⚙️ GENERAL*\n` +
+        `> > \`.menu\` | \`.help\`\n> \n` +
+        `> _💡 Type \`.help <command>\` for details._`;
 
-    const buttons = [{ name: 'quick_reply', buttonParamsJson: JSON.stringify({ display_text: '📂 Sections ↪', id: '.sections' }) }];
+    const fullText = `${ZAKH}\n${BOT_NAME}\n\n${menuText}\n\n${ZAKH}\n${SIGNATURE}`;
     const { buffer: zarfImage, filePath: zarfPath } = getZarfImage();
 
-    if (typeof sendInteractiveMessage === 'function') {
-        if (zarfImage) {
-            try { return await sendInteractiveMessage(sock, remoteJid, { image: zarfImage, text: menuText, footer: BOT_NAME, interactiveButtons: buttons }, { quoted: msg }); } catch (e) {}
-            try { return await sendInteractiveMessage(sock, remoteJid, { image: { url: zarfPath }, text: menuText, footer: BOT_NAME, interactiveButtons: buttons }, { quoted: msg }); } catch (e) {}
-        } else {
-            try { return await sendInteractiveMessage(sock, remoteJid, { text: menuText, footer: BOT_NAME, interactiveButtons: buttons }, { quoted: msg }); } catch (e) {}
-        }
-    }
-
-    const fallbackText = menuText + '\n\n_📂 Sections: .sections_';
     if (zarfImage) {
-        try { return await sock.sendMessage(remoteJid, { image: zarfImage, caption: fallbackText }, { quoted: msg }); } catch {}
+        try { return await sock.sendMessage(remoteJid, { image: zarfImage, caption: fullText }, { quoted: msg }); } catch {}
+        try { return await sock.sendMessage(remoteJid, { image: { url: zarfPath }, caption: fullText }, { quoted: msg }); } catch {}
     }
-    return sock.sendMessage(remoteJid, { text: fallbackText }, { quoted: msg }).catch(() => {});
+    return sock.sendMessage(remoteJid, { text: fullText }, { quoted: msg }).catch(() => {});
 }
 module.exports = menuCommand;

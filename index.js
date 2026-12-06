@@ -1,22 +1,21 @@
 'use strict';
 
-// ✅ 1. تشغيل السيرفر أولاً لمنع الخادم من الإغلاق (Exit 0)
+// 🔥 هذا المؤقت هو "صمام الأمان" الذي يمنع الخادم من الإغلاق (Exit code 0) مهما حدث
+setInterval(() => {}, 1000 * 60 * 60);
+console.log('🚀 BOT STARTING...');
+
+process.on('uncaughtException', (err) => console.error('⚠️ Uncaught:', err.message));
+process.on('unhandledRejection', (reason) => console.error('⚠️ Rejection:', reason));
+
 const express = require('express');
 const app = express();
 const PORT = process.env.PORT || 3000;
 app.get('/', (req, res) => res.send('Venar Bot is Running!'));
-app.listen(PORT, '0.0.0.0', () => {
-    console.log(`🌐 Web server running on port ${PORT}`);
-});
+app.listen(PORT, '0.0.0.0', () => console.log(`🌐 Web server on port ${PORT}`));
 
 const fs = require('fs');
 const path = require('path');
 
-// ✅ 2. معالجة الأخطاء
-process.on('uncaughtException', (err) => console.error('⚠️ Uncaught:', err.message));
-process.on('unhandledRejection', (reason) => console.error('⚠️ Rejection:', reason));
-
-// ✅ 3. استخدام Baileys الأصلية (بدون sharp)
 const baileys = require('@whiskeysockets/baileys');
 const { jidNormalizedUser } = baileys;
 
@@ -273,10 +272,9 @@ function attachHandlers(sock, ownerPhone = '') {
 
 module.exports = { attachHandlers };
 
-// ✅ 4. تشغيل بوت التيليجرام
 try {
     require('./telegram');
     console.log('✅ Telegram module loaded successfully.');
 } catch (error) {
     console.error('❌ Failed to load Telegram module:', error.message);
-}
+            }

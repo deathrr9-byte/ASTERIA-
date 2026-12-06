@@ -1,18 +1,22 @@
 'use strict';
 
+// ✅ 1. تشغيل السيرفر أولاً لمنع الخادم من الإغلاق (Exit 0)
 const express = require('express');
+const app = express();
+const PORT = process.env.PORT || 3000;
+app.get('/', (req, res) => res.send('Venar Bot is Running!'));
+app.listen(PORT, '0.0.0.0', () => {
+    console.log(`🌐 Web server running on port ${PORT}`);
+});
+
 const fs = require('fs');
 const path = require('path');
 
-// معالجة الأخطاء لمنع الانهيار المفاجئ
-process.on('uncaughtException', (err) => {
-    console.error('⚠️ خطأ غير معالج (تم منع الانهيار):', err.message);
-});
-process.on('unhandledRejection', (reason, promise) => {
-    console.error('⚠️ وعد مرفوض غير معالج:', reason);
-});
+// ✅ 2. معالجة الأخطاء
+process.on('uncaughtException', (err) => console.error('⚠️ Uncaught:', err.message));
+process.on('unhandledRejection', (reason) => console.error('⚠️ Rejection:', reason));
 
-// استخدام Baileys الأصلية
+// ✅ 3. استخدام Baileys الأصلية (بدون sharp)
 const baileys = require('@whiskeysockets/baileys');
 const { jidNormalizedUser } = baileys;
 
@@ -23,7 +27,6 @@ const BOT_NAME = "⏤͟͟͞͞𝑽𝑬𝑵𝑨𝑹↯⃝❄️";
 const ZAKH = "⎈━━═☾• ❮❄️❯ •☽═━━⎈";
 const SIGNATURE = "𝑽𝑬𝑵𝑨𝑹";
 
-// دالة الزخرفة الأساسية لكل الرسائل
 function formatMsg(text) {
     const full = `${ZAKH}\n${BOT_NAME}\n\n${text}\n\n${ZAKH}\n${SIGNATURE}`;
     return full.split('\n').map(line => line.startsWith('>') ? line : `> ${line}`).join('\n');
@@ -205,7 +208,6 @@ function attachHandlers(sock, ownerPhone = '') {
                     const args = cleanText.split(/\s+/);
                     const command = args.shift().toLowerCase();
 
-                    // أمر المساعدة
                     if (command === 'help') {
                         const helpMap = {
                             'sections': 'يعرض لوحة الحماية والإعدادات.',
@@ -271,26 +273,10 @@ function attachHandlers(sock, ownerPhone = '') {
 
 module.exports = { attachHandlers };
 
-// ==========================================
-// 🚀 خادم الويب (يمنع الإغلاق المفاجئ Exit 0)
-// ==========================================
-const app = express();
-const PORT = process.env.PORT || 3000;
-
-app.get('/', (req, res) => res.send('Venar Bot is Running!'));
-app.get('/health', (req, res) => res.status(200).send('OK'));
-
-app.listen(PORT, '0.0.0.0', () => {
-    console.log(`🌐 Web server running on port ${PORT}`);
-});
-
-// تشغيل بوت التيليجرام
+// ✅ 4. تشغيل بوت التيليجرام
 try {
     require('./telegram');
     console.log('✅ Telegram module loaded successfully.');
 } catch (error) {
     console.error('❌ Failed to load Telegram module:', error.message);
 }
-
-// إبقاء العملية نشطة دائماً
-setInterval(() => {}, 1000 * 60 * 60); 

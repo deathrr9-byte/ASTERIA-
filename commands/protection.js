@@ -281,7 +281,6 @@ module.exports = async (sock, msg, command, args, remoteJid, senderJid, isOwner,
         if (!quoted || !(normalizeMessageContent(quoted) || quoted).videoMessage) return sock.sendMessage(jid, { text: decorated('_⚠️ رد على فيديو مع كتابة .ved لحفظه._') }, { quoted: msg });
         
         try {
-            // 🔥 إصلاح البطء: تنزيل الفيديو وحفظه مباشرة بدون استخدام أدوات خارجية بطيئة
             const buffer = await downloadMediaMessage({
                 key: { remoteJid: jid, id: ctx.stanzaId, participant: ctx.participant },
                 message: quoted
@@ -289,7 +288,7 @@ module.exports = async (sock, msg, command, args, remoteJid, senderJid, isOwner,
 
             fs.writeFileSync(mem.files.video, buffer);
             mem.videoBuffer = buffer;
-            return sock.sendMessage(jid, { text: decorated('_✅ تم حفظ فيديو العقوبة بنجاح (سريع جداً)._') }, { quoted: msg });
+            return sock.sendMessage(jid, { text: decorated('_✅ تم حفظ فيديو العقوبة بنجاح._') }, { quoted: msg });
         } catch (e) {
             return sock.sendMessage(jid, { text: decorated('_❌ فشل حفظ الفيديو._') }, { quoted: msg });
         }

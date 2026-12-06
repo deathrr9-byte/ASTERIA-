@@ -12,8 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const { attachHandlers } = require('./index');
 
-// ⚠️ ضع توكن البوت الخاص بك هنا
-const TOKEN = '8825788495:AAEr_U0uZd9xBulwvTRkkIFR9OwFU-RNeYc'; 
+const TOKEN = '8825788495:AAEr_U0uZd9xBulwvTRkkIFR9OwFU-RNeYc'; // ⚠️ تأكد من التوكن
 const API = `https://api.telegram.org/bot${TOKEN}`;
 const MAX_USERS = 5;
 const SESSIONS_ROOT = path.join(__dirname, 'tg_sessions');
@@ -244,4 +243,4 @@ async function pollTelegram() {
 }
 
 console.log('🤖 Telegram Bot is running...');
-pollTelegram();
+pollTelegram().catch(err => console.error('🔥 Fatal Error:', err));

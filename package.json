@@ -1,10 +1,8 @@
 {
   "name": "venar-bot",
-  "version": "2.0.0",
+  "version": "1.0.0",
+  "description": "Venar WhatsApp & Telegram Bot",
   "main": "index.js",
-  "engines": {
-    "node": ">=20.0.0"
-  },
   "scripts": {
     "start": "node index.js"
   },

@@ -1,14 +1,12 @@
 const fs = require('fs');
 const path = require('path');
 
-// 🔧 fallback من gifted-baileys إلى @whiskeysockets/baileys
 let jidNormalizedUser;
 try {
     ({ jidNormalizedUser } = require('gifted-baileys'));
 } catch (e) {
     try {
         ({ jidNormalizedUser } = require('@whiskeysockets/baileys'));
-        console.log('⚠️ gifted-baileys not found, using @whiskeysockets/baileys');
     } catch (e2) {
         jidNormalizedUser = (j) => j;
     }
@@ -25,7 +23,6 @@ function formatMsg(text) {
     return full.split('\n').map(line => `> ${line}`).join('\n');
 }
 
-// مخزن معزول لكل جلسة
 const sessionStores = new Map();
 
 function getSessionStore(sessionId) {
@@ -53,18 +50,11 @@ function getSessionStore(sessionId) {
     }
 
     const store = {
-        id,
-        dir,
+        id, dir,
         getAccess: () => access,
-        saveAccess: (data) => {
-            access = data;
-            fs.promises.writeFile(accessFile, JSON.stringify(data, null, 2)).catch(() => {});
-        },
+        saveAccess: (data) => { access = data; fs.promises.writeFile(accessFile, JSON.stringify(data, null, 2)).catch(() => {}); },
         getProtection: () => protection,
-        saveProtection: (data) => {
-            protection = data;
-            fs.promises.writeFile(protectionFile, JSON.stringify(data, null, 2)).catch(() => {});
-        }
+        saveProtection: (data) => { protection = data; fs.promises.writeFile(protectionFile, JSON.stringify(data, null, 2)).catch(() => {}); }
     };
 
     sessionStores.set(id, store);
@@ -90,9 +80,7 @@ function loadCommands() {
                     for (const alias of cmd.aliases) commandsMap.set(alias.toLowerCase(), cmd);
                 }
             }
-        } catch (err) {
-            console.error(`⚠️ Failed to load ${file}:`, err.message);
-        }
+        } catch (err) {}
     }
 }
 loadCommands();
@@ -146,13 +134,11 @@ function attachHandlers(sock, ownerPhone = '') {
                         (botNumber !== '' && (senderNumber === botNumber || altNumber === botNumber)) ||
                         (botLidNumber !== '' && (senderNumber === botLidNumber || altNumber === botLidNumber));
 
-                    // 1) الحماية التلقائية
                     if (remoteJid.endsWith('@g.us') && typeof protectionCommand.handleAutoProtection === 'function') {
                         const wasDeleted = await protectionCommand.handleAutoProtection(sock, msg, remoteJid, senderJid, isOwner, sessionId);
                         if (wasDeleted) continue;
                     }
 
-                    // 2) استخراج النص
                     const nativeParams = msg.message.interactiveResponseMessage?.nativeFlowResponseMessage?.paramsJson;
                     let nativeButtonId = '';
                     if (nativeParams) {
@@ -183,7 +169,6 @@ function attachHandlers(sock, ownerPhone = '') {
                     const cleanText = isCommand ? text.slice(1).trim() : (buttonId ? buttonId.replace(/^\./, '').trim() : '');
                     if (!cleanText) continue;
 
-                    // 3) التحقق من الصلاحيات
                     const isVip = typeof protectionCommand.isVipUser === 'function'
                         ? await protectionCommand.isVipUser(sock, remoteJid, senderNumber, altNumber, sessionId)
                         : false;
@@ -208,25 +193,15 @@ function attachHandlers(sock, ownerPhone = '') {
                     const command = args.shift().toLowerCase();
 
                     if (command === 'menu' || command === 'اوامر' || command === 'أوامر') {
-                        try {
-                            await menuCommand(sock, msg, remoteJid, isOwner, formatMsg, ownerNum);
-                        } catch (e) {}
+                        try { await menuCommand(sock, msg, remoteJid, isOwner, formatMsg, ownerNum); } catch (e) {}
                         continue;
                     }
 
-                    const protectionCmds = [
-                        'sections', 'اقسام', 'أقسام', 'sec_protection', 'حماية', 'الحماية',
-                        'on', 'off', 'all', 'self', 'mes', 'ved',
-                        'add', 'see', 'remove', 'can', 'see2', 'remove2'
-                    ];
+                    const protectionCmds = ['sections', 'اقسام', 'أقسام', 'sec_protection', 'حماية', 'الحماية', 'on', 'off', 'all', 'self', 'mes', 'ved', 'add', 'see', 'remove', 'can', 'see2', 'remove2'];
 
                     if (protectionCmds.includes(command)) {
                         try {
-                            await protectionCommand(
-                                sock, msg, command, args, remoteJid, senderJid, isOwner,
-                                formatMsg, store.getAccess, store.saveAccess, store.getProtection, store.saveProtection,
-                                isAdmin, isVip, ownerNum, sessionId
-                            );
+                            await protectionCommand(sock, msg, command, args, remoteJid, senderJid, isOwner, formatMsg, store.getAccess, store.saveAccess, store.getProtection, store.saveProtection, isAdmin, isVip, ownerNum, sessionId);
                         } catch (e) {}
                         continue;
                     }
@@ -234,10 +209,7 @@ function attachHandlers(sock, ownerPhone = '') {
                     const cmdObj = commandsMap.get(command);
                     if (cmdObj) {
                         try {
-                            await cmdObj.execute({
-                                sock, msg, from: remoteJid, sender: senderJid,
-                                args, text: cleanText, isOwner, isAdmin, isVip, canManage, sessionId
-                            });
+                            await cmdObj.execute({ sock, msg, from: remoteJid, sender: senderJid, args, text: cleanText, isOwner, isAdmin, isVip, canManage, sessionId });
                         } catch (err) {}
                     }
                 } catch (innerErr) {}

@@ -12,7 +12,8 @@ const fs = require('fs');
 const path = require('path');
 const { attachHandlers } = require('./index');
 
-const TOKEN = '8825788495:AAEr_U0uZd9xBulwvTRkkIFR9OwFU-RNeYc'; // تأكد من التوكن الخاص بك
+// ⚠️ ضع توكن البوت الخاص بك هنا
+const TOKEN = '8825788495:AAEr_U0uZd9xBulwvTRkkIFR9OwFU-RNeYc'; 
 const API = `https://api.telegram.org/bot${TOKEN}`;
 const MAX_USERS = 5;
 const SESSIONS_ROOT = path.join(__dirname, 'tg_sessions');
@@ -228,14 +229,19 @@ async function pollTelegram() {
             if (data.ok && Array.isArray(data.result)) {
                 for (const update of data.result) {
                     offset = update.update_id + 1;
-                    if (update.callback_query) handleCallback(update.callback_query).catch(() => {});
-                    else if (update.message) handleMessage(update.message).catch(() => {});
+                    if (update.callback_query) {
+                        handleCallback(update.callback_query).catch(e => console.error("Callback Error:", e.message));
+                    } else if (update.message) {
+                        handleMessage(update.message).catch(e => console.error("Message Error:", e.message));
+                    }
                 }
             }
-        } catch {
+        } catch (e) {
+            console.error("⚠️ Telegram Polling Error:", e.message);
             await new Promise(r => setTimeout(r, 3000));
         }
     }
 }
+
 console.log('🤖 Telegram Bot is running...');
 pollTelegram();

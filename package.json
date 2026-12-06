@@ -8,6 +8,9 @@
   "scripts": {
     "start": "node index.js"
   },
+  "allowScripts": {
+    "protobufjs": true
+  },
   "dependencies": {
     "@whiskeysockets/baileys": "latest",
     "express": "^4.19.2",

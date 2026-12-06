@@ -1,8 +1,10 @@
-const express = require('express'); // ✅ إضافة السيرفر
+'use strict';
+
+const express = require('express');
 const fs = require('fs');
 const path = require('path');
 
-// ✅ حماية البوت من الانهيار المفاجئ
+// معالجة الأخطاء لمنع الانهيار المفاجئ
 process.on('uncaughtException', (err) => {
     console.error('⚠️ خطأ غير معالج (تم منع الانهيار):', err.message);
 });
@@ -10,28 +12,21 @@ process.on('unhandledRejection', (reason, promise) => {
     console.error('⚠️ وعد مرفوض غير معالج:', reason);
 });
 
-// 🔧 fallback من gifted-baileys إلى @whiskeysockets/baileys
-let jidNormalizedUser;
-try {
-    ({ jidNormalizedUser } = require('gifted-baileys'));
-} catch (e) {
-    try {
-        ({ jidNormalizedUser } = require('@whiskeysockets/baileys'));
-        console.log('⚠️ gifted-baileys not found, using @whiskeysockets/baileys');
-    } catch (e2) {
-        jidNormalizedUser = (j) => j;
-    }
-}
+// استخدام Baileys الأصلية
+const baileys = require('@whiskeysockets/baileys');
+const { jidNormalizedUser } = baileys;
 
 const menuCommand = require('./commands/menu');
 const protectionCommand = require('./commands/protection');
 
 const BOT_NAME = "⏤͟͟͞͞𝑽𝑬𝑵𝑨𝑹↯⃝❄️";
 const ZAKH = "⎈━━═☾• ❮❄️❯ •☽═━━⎈";
+const SIGNATURE = "𝑽𝑬𝑵𝑨𝑹";
 
+// دالة الزخرفة الأساسية لكل الرسائل
 function formatMsg(text) {
-    const full = `${ZAKH}\n${BOT_NAME}\n\n${text}\n\n${ZAKH}`;
-    return full.split('\n').map(line => `> ${line}`).join('\n');
+    const full = `${ZAKH}\n${BOT_NAME}\n\n${text}\n\n${ZAKH}\n${SIGNATURE}`;
+    return full.split('\n').map(line => line.startsWith('>') ? line : `> ${line}`).join('\n');
 }
 
 const sessionStores = new Map();
@@ -61,8 +56,7 @@ function getSessionStore(sessionId) {
     }
 
     const store = {
-        id,
-        dir,
+        id, dir,
         getAccess: () => access,
         saveAccess: (data) => {
             access = data;
@@ -74,7 +68,6 @@ function getSessionStore(sessionId) {
             fs.promises.writeFile(protectionFile, JSON.stringify(data, null, 2)).catch(() => {});
         }
     };
-
     sessionStores.set(id, store);
     return store;
 }
@@ -212,6 +205,33 @@ function attachHandlers(sock, ownerPhone = '') {
                     const args = cleanText.split(/\s+/);
                     const command = args.shift().toLowerCase();
 
+                    // أمر المساعدة
+                    if (command === 'help') {
+                        const helpMap = {
+                            'sections': 'يعرض لوحة الحماية والإعدادات.',
+                            'on': 'يقوم بتفعيل الحماية ضد الروابط وجهات الاتصال.',
+                            'off': 'يقوم بإيقاف الحماية.',
+                            'mes': 'يحدد رسالة العقوبة المخصصة.',
+                            'ved': 'يحفظ فيديو العقوبة (بالرد على الفيديو).',
+                            'all': 'يسمح للمشرفين بإدارة البوت.',
+                            'self': 'يقيد التحكم بالمالك فقط.',
+                            'add': 'يضيف مستخدم إلى قائمة VIP.',
+                            'see': 'يعرض قائمة VIP.',
+                            'remove': 'يحذف مستخدم من قائمة VIP.',
+                            'can': 'يمنح صلاحية الإشراف.',
+                            'see2': 'يعرض قائمة المصرح لهم.',
+                            'remove2': 'يحذف مستخدم من الصلاحيات.',
+                            'menu': 'يعرض القائمة الرئيسية.',
+                            'help': 'يعرض هذه القائمة.'
+                        };
+                        const target = args[0] ? args[0].toLowerCase() : '';
+                        if (!target) {
+                            return sock.sendMessage(remoteJid, { text: formatMsg(`*『 HELP MENU 』*\n> Type \`.help <command>\` to get details.`) }, { quoted: msg });
+                        }
+                        const desc = helpMap[target] || 'No description found for this command.';
+                        return sock.sendMessage(remoteJid, { text: formatMsg(`*Command:* .${target}\n*Description:* ${desc}`) }, { quoted: msg });
+                    }
+
                     if (command === 'menu' || command === 'اوامر' || command === 'أوامر') {
                         try { await menuCommand(sock, msg, remoteJid, isOwner, formatMsg, ownerNum); } catch (e) {}
                         continue;
@@ -252,7 +272,7 @@ function attachHandlers(sock, ownerPhone = '') {
 module.exports = { attachHandlers };
 
 // ==========================================
-// 🚀 قسم التشغيل والسيرفر (لمنع Exit code 0)
+// 🚀 خادم الويب (يمنع الإغلاق المفاجئ Exit 0)
 // ==========================================
 const app = express();
 const PORT = process.env.PORT || 3000;
@@ -264,6 +284,7 @@ app.listen(PORT, '0.0.0.0', () => {
     console.log(`🌐 Web server running on port ${PORT}`);
 });
 
+// تشغيل بوت التيليجرام
 try {
     require('./telegram');
     console.log('✅ Telegram module loaded successfully.');
@@ -272,6 +293,4 @@ try {
 }
 
 // إبقاء العملية نشطة دائماً
-setInterval(() => {
-    console.log('🔄 Keep-alive ping');
-}, 1000 * 60 * 60); 
+setInterval(() => {}, 1000 * 60 * 60); 

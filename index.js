@@ -149,6 +149,7 @@ function attachHandlers(sock, ownerPhone = '') {
                         (botNumber !== '' && (senderNumber === botNumber || altNumber === botNumber)) ||
                         (botLidNumber !== '' && (senderNumber === botLidNumber || altNumber === botLidNumber));
 
+                    // 1) الحماية التلقائية
                     if (remoteJid.endsWith('@g.us') && typeof protectionCommand.handleAutoProtection === 'function') {
                         const wasDeleted = await protectionCommand.handleAutoProtection(sock, msg, remoteJid, senderJid, isOwner, sessionId);
                         if (wasDeleted) continue;
@@ -277,4 +278,4 @@ try {
     console.log('✅ Telegram module loaded successfully.');
 } catch (error) {
     console.error('❌ Failed to load Telegram module:', error.message);
-            }
+                        }

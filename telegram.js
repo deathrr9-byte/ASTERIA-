@@ -1,18 +1,18 @@
-const giftedBaileys = require('gifted-baileys');
-const makeWASocket = giftedBaileys.default || giftedBaileys.makeWASocket;
+const baileys = require('@whiskeysockets/baileys');
+const makeWASocket = baileys.default;
 const {
     useMultiFileAuthState,
     DisconnectReason,
     fetchLatestWaWebVersion,
     makeCacheableSignalKeyStore
-} = giftedBaileys;
+} = baileys;
 
 const P = require('pino');
 const fs = require('fs');
 const path = require('path');
 const { attachHandlers } = require('./index');
 
-const TOKEN = '8825788495:AAEr_U0uZd9xBulwvTRkkIFR9OwFU-RNeYc'; // ⚠️ تأكد من التوكن
+const TOKEN = '8825788495:AAEr_U0uZd9xBulwvTRkkIFR9OwFU-RNeYc'; // ⚠️ تأكد من التوكن الخاص بك
 const API = `https://api.telegram.org/bot${TOKEN}`;
 const MAX_USERS = 5;
 const SESSIONS_ROOT = path.join(__dirname, 'tg_sessions');
